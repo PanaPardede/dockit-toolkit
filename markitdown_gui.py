@@ -51,6 +51,58 @@ GEMINI_MODELS = [
 ]
 OPENAI_MODELS = ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-5-mini"]
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+# AI Vision providers. All speak the OpenAI chat API, so adding one is one entry here.
+# "edit_url": the Base URL field is editable (local servers, custom endpoints).
+# "needs_key": False for local servers that ignore the key.
+# Model lists are suggestions only; the model box accepts any name.
+PROVIDERS = {
+    "gemini":    dict(label="Google Gemini (free tier)", url=GEMINI_BASE_URL, models=GEMINI_MODELS,
+                      key_url="https://aistudio.google.com/apikey", needs_key=True, edit_url=False),
+    "openai":    dict(label="OpenAI", url="https://api.openai.com/v1", models=OPENAI_MODELS,
+                      key_url="https://platform.openai.com/api-keys", needs_key=True, edit_url=False),
+    "openrouter": dict(label="OpenRouter (many models, some free)", url="https://openrouter.ai/api/v1",
+                       models=["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"],
+                       key_url="https://openrouter.ai/keys", needs_key=True, edit_url=False),
+    "groq":      dict(label="Groq", url="https://api.groq.com/openai/v1",
+                      models=["meta-llama/llama-4-scout-17b-16e-instruct"],
+                      key_url="https://console.groq.com/keys", needs_key=True, edit_url=False),
+    "mistral":   dict(label="Mistral", url="https://api.mistral.ai/v1",
+                      models=["mistral-small-latest", "pixtral-large-latest"],
+                      key_url="https://console.mistral.ai/api-keys", needs_key=True, edit_url=False),
+    "ollama":    dict(label="Ollama (on this computer)", url="http://localhost:11434/v1",
+                      models=["llama3.2-vision", "qwen2.5vl", "llava"],
+                      key_url=None, needs_key=False, edit_url=True),
+    "lmstudio":  dict(label="LM Studio (on this computer)", url="http://localhost:1234/v1",
+                      models=[], key_url=None, needs_key=False, edit_url=True),
+    "custom":    dict(label="Other (any OpenAI-compatible service)", url="", models=[],
+                      key_url=None, needs_key=True, edit_url=True),
+}
+
+
+def provider_of(settings):
+    """(key, info) for the saved provider. Older settings that paired gemini/openai with a
+    custom Base URL are treated as 'custom' so that URL keeps working."""
+    prov = settings.get("provider", "gemini")
+    if prov in ("gemini", "openai") and (settings.get("base_url") or "").strip():
+        prov = "custom"
+    if prov not in PROVIDERS:
+        prov = "custom"
+    return prov, PROVIDERS[prov]
+
+
+def ai_endpoint(settings):
+    """(base_url, default_model) for the saved provider."""
+    _, info = provider_of(settings)
+    url = (settings.get("base_url") or "").strip() if info["edit_url"] else ""
+    return (url or info["url"] or None), (info["models"][0] if info["models"] else "")
+
+
+def ai_ready(settings):
+    """AI Vision is switched on and has what it needs (a key, unless the provider is local)."""
+    if not settings or not settings.get("ai_vision_enabled"):
+        return False
+    return bool(str(settings.get("api_key", "")).strip()) or not provider_of(settings)[1]["needs_key"]
 # One prompt for both scanned-page OCR and embedded images: transcribe first, then describe visuals.
 AI_VISION_PROMPT = (
     "Transcribe all text in this image exactly as written, in its original language, "
@@ -226,7 +278,7 @@ def load_settings():
 
 def ocr_mode(settings) -> str:
     """'ai', 'offline' or 'off'. AI needs a key; any other/legacy engine value means offline."""
-    if settings.get("ai_vision_enabled") and str(settings.get("api_key", "")).strip():
+    if ai_ready(settings):
         return "ai"
     return "off" if settings.get("ocr_engine") == "off" else "offline"
 
@@ -304,7 +356,7 @@ class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, settings, on_saved):
         super().__init__(parent)
         self.title("Text Recognition Settings")
-        self.geometry("520x790")
+        self.geometry("520x720")
         self.resizable(False, False)
         self.configure(bg=C_BG)
         self.transient(parent)
@@ -319,17 +371,17 @@ class SettingsDialog(tk.Toplevel):
                  font=FONT_TITLE_LARGE, fg=C_TEXT, bg=C_BG
                  ).pack(anchor="w", padx=p, pady=(p, 2))
         tk.Label(self,
-                 text="How to read scanned pages and images that have no text layer.",
+                 text="For scanned pages and photos that have no text in them.",
                  font=FONT_SMALL, fg=C_SUBTEXT, bg=C_BG, justify="left"
                  ).pack(anchor="w", padx=p, pady=(0, 8))
 
         self._var_mode = tk.StringVar(value=ocr_mode(self._s))
         for val, lbl, hint in [
             ("offline", "Offline OCR (recommended)",
-             "Runs on this computer. Free, private, no API key. Reads printed text."),
+             "Runs on your computer. Free, private, no API key. Best with printed text."),
             ("ai", "AI Vision",
-             "Sends images to an AI model. Better with handwriting, tables and charts."),
-            ("off", "Off", "Only extract text that is already in the file."),
+             "Sends images to an AI service. Handles handwriting, tables and charts better."),
+            ("off", "Off", "Only use text that is already in the file."),
         ]:
             ttk.Radiobutton(self, text=lbl, variable=self._var_mode, value=val,
                             command=self._on_mode).pack(anchor="w", padx=p)
@@ -337,25 +389,34 @@ class SettingsDialog(tk.Toplevel):
                      ).pack(anchor="w", padx=(p + 28, p), pady=(0, 4))
 
         # AI Vision options (enabled only when AI Vision is chosen)
-        frm = ttk.LabelFrame(self, text=" AI Vision provider ", padding=(10, 6))
-        frm.pack(fill="x", padx=p, pady=(6, 10))
-        self._var_prov = tk.StringVar(value=self._s.get("provider", "gemini"))
-        for val, lbl in [("gemini", "Google Gemini  (has a free tier)"),
-                          ("openai", "OpenAI")]:
-            ttk.Radiobutton(frm, text=lbl, variable=self._var_prov, value=val,
-                            command=self._on_prov).pack(anchor="w", pady=2)
+        sep_ai = tk.Frame(self, bg=C_SEP, height=1)
+        sep_ai.pack(fill="x", padx=p, pady=(8, 10))
+
+        # Provider: a dropdown, so any OpenAI-compatible service fits.
+        row_p = tk.Frame(self, bg=C_BG)
+        row_p.pack(fill="x", padx=p, pady=(0, 10))
+        tk.Label(row_p, text="Provider:", font=FONT_BODY, fg=C_TEXT, bg=C_BG,
+                 width=9, anchor="w").pack(side="left")
+        prov_key, _ = provider_of(self._s)
+        self._labels = {k: v["label"] for k, v in PROVIDERS.items()}
+        self._var_prov = tk.StringVar(value=self._labels[prov_key])
+        self._cmb_prov = ttk.Combobox(row_p, textvariable=self._var_prov, state="readonly",
+                                      values=list(self._labels.values()), font=FONT_BODY, width=38)
+        self._cmb_prov.pack(side="left")
+        self._cmb_prov.bind("<<ComboboxSelected>>", lambda e: self._on_prov())
 
         # Model (editable: the list is only suggestions)
         row_m = tk.Frame(self, bg=C_BG)
         row_m.pack(fill="x", padx=p, pady=(0, 10))
-        tk.Label(row_m, text="Model:", font=FONT_BODY, fg=C_TEXT, bg=C_BG
-                 ).pack(side="left", padx=(0, 8))
-        self._var_model = tk.StringVar(value=self._s.get("model", GEMINI_MODELS[0]))
+        tk.Label(row_m, text="Model:", font=FONT_BODY, fg=C_TEXT, bg=C_BG,
+                 width=9, anchor="w").pack(side="left")
+        self._var_model = tk.StringVar(value=self._s.get("model", ""))
         self._cmb = ttk.Combobox(row_m, textvariable=self._var_model,
-                                  font=FONT_BODY, width=28)
+                                  font=FONT_BODY, width=38)
         self._cmb.pack(side="left")
-        tk.Label(row_m, text="pick or type", font=FONT_CAPTION,
-                 fg=C_SUBTEXT, bg=C_BG).pack(side="left", padx=(6, 0))
+        tk.Label(self, text="Pick one or type any model name the service offers.",
+                 font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG
+                 ).pack(anchor="w", padx=(p + 70, p), pady=(0, 10))
 
         # API key
         tk.Label(self, text="API key:", font=FONT_BODY, fg=C_TEXT, bg=C_BG
@@ -377,17 +438,14 @@ class SettingsDialog(tk.Toplevel):
         self._lbl_help.pack(anchor="w", padx=p, pady=(0, 10))
         self._lbl_help.bind("<Button-1>", lambda e: self._open_help())
 
-        # Base URL: any OpenAI-compatible endpoint (OpenRouter, Ollama, LM Studio...)
-        tk.Label(self, text="Base URL (optional):", font=FONT_BODY, fg=C_TEXT, bg=C_BG
+        # Base URL: filled in for known services, editable for local servers and "Other".
+        tk.Label(self, text="Service address (Base URL):", font=FONT_BODY, fg=C_TEXT, bg=C_BG
                  ).pack(anchor="w", padx=p, pady=(0, 4))
         self._ent_url = ttk.Entry(self)
         self._ent_url.pack(fill="x", padx=p)
-        self._ent_url.insert(0, self._s.get("base_url", ""))
-        tk.Label(self,
-                 text="Leave empty for the provider above. For a local model, e.g.\n"
-                      "Ollama: http://localhost:11434/v1  (any API key works)",
-                 font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG, justify="left"
-                 ).pack(anchor="w", padx=p, pady=(2, 10))
+        self._lbl_url_hint = tk.Label(self, text="", font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG,
+                                      justify="left")
+        self._lbl_url_hint.pack(anchor="w", padx=p, pady=(2, 10))
 
         tk.Frame(self, bg=C_SEP, height=1).pack(fill="x", padx=p, pady=(0, 10))
 
@@ -411,40 +469,64 @@ class SettingsDialog(tk.Toplevel):
                  bg=C_BTN_SEC, fg=C_TEXT, active_bg=C_BTN_SECH,
                  padx=14, pady=7).pack(side="right", padx=(0, 8))
 
-        self._ai_widgets = [w for w in (frm, *frm.winfo_children(), self._cmb, self._ent,
-                                        self._ent_url, *kf.winfo_children())
-                            if isinstance(w, ttk.Widget) and not isinstance(w, ttk.LabelFrame)]
+        self._ai_widgets = [w for w in (self._cmb_prov, self._cmb, self._ent, self._ent_url,
+                                        *kf.winfo_children())
+                            if isinstance(w, ttk.Widget)]
         self._on_prov(initial=True)
         self._on_mode()
 
+    def _prov_key(self):
+        label = self._var_prov.get()
+        return next((k for k, v in self._labels.items() if v == label), "custom")
+
     def _on_mode(self):
-        state = ["!disabled"] if self._var_mode.get() == "ai" else ["disabled"]
+        on = self._var_mode.get() == "ai"
         for w in self._ai_widgets:
-            w.state(state)
+            w.state(["!disabled"] if on else ["disabled"])
+        if on:
+            self._apply_url_state()
+
+    def _apply_url_state(self):
+        """Known services show their fixed address; local and 'Other' stay editable."""
+        info = PROVIDERS[self._prov_key()]
+        self._ent_url.state(["!disabled"] if info["edit_url"] else ["disabled"])
 
     def _on_prov(self, initial=False):
-        models = GEMINI_MODELS if self._var_prov.get() == "gemini" else OPENAI_MODELS
-        self._cmb["values"] = models
-        # On a provider switch, swap in that provider's default; keep a typed model on open.
+        key = self._prov_key()
+        info = PROVIDERS[key]
+        self._cmb["values"] = info["models"]
+        # Switching provider swaps in that provider's first model; opening keeps what was saved.
         if not initial or not self._var_model.get().strip():
-            self._var_model.set(models[0])
-        if self._var_prov.get() == "gemini":
-            self._lbl_help.config(text="Get a free Google Gemini API key")
-        else:
-            self._lbl_help.config(text="Open the OpenAI API keys page")
+            self._var_model.set(info["models"][0] if info["models"] else "")
+        # Address: saved custom address on open, otherwise the provider's own.
+        saved = (self._s.get("base_url") or "").strip()
+        keep_saved = initial and info["edit_url"] and saved
+        self._ent_url.state(["!disabled"])
+        self._ent_url.delete(0, "end")
+        self._ent_url.insert(0, saved if keep_saved else info["url"])
+        self._lbl_url_hint.config(text={
+            "ollama": "Ollama must be running. It does not need an API key.",
+            "lmstudio": "Start the local server in LM Studio first. It does not need an API key.",
+            "custom": "The address of any service that follows the OpenAI chat API.",
+        }.get(key, ""))
+        self._lbl_help.config(text="Get an API key" if info["key_url"] else "")
+        self._lbl_help.config(cursor="hand2" if info["key_url"] else "")
+        if not initial or self._var_mode.get() == "ai":
+            self._apply_url_state()
 
     def _open_help(self):
-        url = ("https://aistudio.google.com/apikey"
-               if self._var_prov.get() == "gemini"
-               else "https://platform.openai.com/api-keys")
-        webbrowser.open(url)
+        url = PROVIDERS[self._prov_key()]["key_url"]
+        if url:
+            webbrowser.open(url)
 
     def _save(self):
         key = self._ent.get().strip()
         model = self._var_model.get().strip()
         base_url = self._ent_url.get().strip()
+        prov = self._prov_key()
+        info = PROVIDERS[prov]
         use_ai = self._var_mode.get() == "ai"
-        if use_ai and not key:
+        if use_ai and not key and info["needs_key"]:
             messagebox.showwarning("API Key Missing",
                 "Enter an API key, or choose Offline OCR.",
                 parent=self)
@@ -452,17 +534,21 @@ class SettingsDialog(tk.Toplevel):
         if use_ai and not model:
             messagebox.showwarning("Model Missing", "Pick or type a model name.", parent=self)
             return
+        if use_ai and info["edit_url"] and not base_url:
+            messagebox.showwarning("Address Missing",
+                "Enter the service address, for example http://localhost:11434/v1", parent=self)
+            return
         if base_url and not base_url.lower().startswith(("http://", "https://")):
-            messagebox.showwarning("Invalid Base URL",
-                "The base URL must start with http:// or https://", parent=self)
+            messagebox.showwarning("Invalid Address",
+                "The address must start with http:// or https://", parent=self)
             return
         self._s.update({
             "ai_vision_enabled": use_ai,
             "ocr_engine": self._var_mode.get(),
-            "provider": self._var_prov.get(),
+            "provider": prov,
             "api_key":  key,
             "model":    model,
-            "base_url": base_url,
+            "base_url": base_url if info["edit_url"] else "",
             "compress_images": self._var_compress.get(),
             "auto_save_md":    self._var_autosave.get(),
         })
@@ -478,14 +564,10 @@ class SettingsDialog(tk.Toplevel):
 def create_markitdown_instance(settings=None, cancel_event=None, on_progress=None):
     """Return (MarkItDown | None, error | None, ai_used)."""
     from markitdown import MarkItDown
-    use_ai = (settings and settings.get("ai_vision_enabled", False)
-              and bool(settings.get("api_key", "").strip()))
-    if use_ai:
-        api_key  = settings["api_key"].strip()
-        provider = settings.get("provider", "gemini")
-        base_url = (settings.get("base_url") or "").strip() or (
-            GEMINI_BASE_URL if provider == "gemini" else None)
-        default_model = GEMINI_MODELS[0] if provider == "gemini" else OPENAI_MODELS[0]
+    if ai_ready(settings):
+        # Local servers ignore the key, but the client library still wants a non-empty one.
+        api_key = str(settings.get("api_key", "")).strip() or "not-needed"
+        base_url, default_model = ai_endpoint(settings)
         try:
             from openai import OpenAI
             client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=2)
@@ -1011,7 +1093,7 @@ class MarkItDownTab(tk.Frame):
             if not messagebox.askyesno("Large File",
                 f"This file is {mb:.0f} MB and may take a while. Continue?"): return
         settings = {"ai_vision_enabled": False} if offline else dict(self._settings)
-        ai = bool(settings.get("ai_vision_enabled") and settings.get("api_key", "").strip())
+        ai = ai_ready(settings)
         self._current_job_id += 1
         job_id = self._current_job_id
         cancel_event = threading.Event()
@@ -3054,11 +3136,9 @@ class MToolsApp:
     def _refresh_statusbar(self):
         mode = ocr_mode(self._settings)
         if mode == "ai":
-            prov  = self._settings.get("provider", "gemini")
             model = self._settings.get("model", "")
-            prov_name = "Custom URL" if (self._settings.get("base_url") or "").strip() else (
-                "Gemini" if prov == "gemini" else "OpenAI")
-            txt = f"OCR: AI Vision ({prov_name} / {model})"
+            name = provider_of(self._settings)[1]["label"].split(" (")[0]
+            txt = f"OCR: AI Vision ({name} / {model})"
         else:
             txt = "OCR: Offline (on this computer)" if mode == "offline" else "OCR: Off"
         self._lbl_status.config(text=f"  {APP_NAME} {APP_VERSION}   |   {txt}")

@@ -22,7 +22,7 @@ Scanned PDFs and pictures of documents have no text layer, so normal conversion 
 
 - **Offline OCR** (default): runs [RapidOCR](https://github.com/RapidAI/RapidOCR) on your computer. It is free, needs no API key and no internet, and takes about 3 seconds per page on a laptop CPU. It is used only for image files and for PDF pages without text, so normal PDFs keep their tables. Best with printed text in English and other languages written in the Latin alphabet.
 - **AI Vision**: sends those pages and images to a vision model, which writes out the text and also describes charts and diagrams. Better with handwriting and complex layouts.
-  - Works with **Google Gemini** (has a free tier), **OpenAI**, or any **OpenAI-compatible endpoint** through the Base URL field: OpenRouter, or a local model in Ollama or LM Studio, so nothing leaves your machine.
+  - Pick a provider from the list: **Google Gemini** (has a free tier), **OpenAI**, **OpenRouter**, **Groq**, **Mistral**, **Ollama** or **LM Studio** (both run on your computer, so nothing leaves it), or **Other** for any service that follows the OpenAI chat API. The model box takes any model name.
   - The API key is stored in Windows Credential Manager, not in a plain file.
   - If the key is rejected or your quota runs out, DocKit tells you and offers to convert without AI.
 - **Off**: only extract text that is already in the file.
