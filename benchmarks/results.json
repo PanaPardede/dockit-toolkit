@@ -1,0 +1,74 @@
+[
+  {
+    "document": "Long PDF (20 pages)",
+    "ocr_mode": "offline",
+    "file_bytes": 13835,
+    "naive_tokens": 46340,
+    "full_md_tokens": 13631,
+    "mcp_selective_tokens": 57,
+    "reduction_full_pct": 70.6,
+    "reduction_selective_pct": 99.9,
+    "local_time_s": 3.85,
+    "target_recovered": true
+  },
+  {
+    "document": "Scanned PDF (3 pages, no text)",
+    "ocr_mode": "offline",
+    "file_bytes": 7132545,
+    "naive_tokens": 3168,
+    "full_md_tokens": 134,
+    "mcp_selective_tokens": 65,
+    "reduction_full_pct": 95.8,
+    "reduction_selective_pct": 97.9,
+    "local_time_s": 7.07,
+    "target_recovered": true
+  },
+  {
+    "document": "Diagram / Table PNG (local VLM)",
+    "ocr_mode": "local",
+    "file_bytes": 24980,
+    "naive_tokens": 1056,
+    "full_md_tokens": 40,
+    "mcp_selective_tokens": 74,
+    "reduction_full_pct": 96.2,
+    "reduction_selective_pct": 93.0,
+    "local_time_s": 26.77,
+    "target_recovered": true
+  },
+  {
+    "document": "PowerPoint (12 slides)",
+    "ocr_mode": "off",
+    "file_bytes": 38902,
+    "naive_tokens": 26160,
+    "full_md_tokens": 1209,
+    "mcp_selective_tokens": 171,
+    "reduction_full_pct": 95.4,
+    "reduction_selective_pct": 99.3,
+    "local_time_s": 0.3,
+    "target_recovered": true
+  },
+  {
+    "document": "Word Report (8 sections)",
+    "ocr_mode": "off",
+    "file_bytes": 36949,
+    "naive_tokens": 206122,
+    "full_md_tokens": 1150,
+    "mcp_selective_tokens": 142,
+    "reduction_full_pct": 99.4,
+    "reduction_selective_pct": 99.9,
+    "local_time_s": 0.43,
+    "target_recovered": true
+  },
+  {
+    "document": "Excel Workbook (3 sheets, 150 rows)",
+    "ocr_mode": "off",
+    "file_bytes": 10035,
+    "naive_tokens": 11996,
+    "full_md_tokens": 1418,
+    "mcp_selective_tokens": 90,
+    "reduction_full_pct": 88.2,
+    "reduction_selective_pct": 99.2,
+    "local_time_s": 0.17,
+    "target_recovered": true
+  }
+]
