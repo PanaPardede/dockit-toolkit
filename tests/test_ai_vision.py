@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from PIL import Image
+from markitdown import MarkItDown
 
 from markitdown_ocr import (
     LLMVisionOCRService,
@@ -15,9 +16,9 @@ from markitdown_ocr import (
 from markitdown_gui import _find_cause, create_markitdown_instance
 
 
-def _png():
+def _png(size=(200, 200), fmt="PNG"):
     buf = io.BytesIO()
-    Image.new("RGB", (200, 200), "white").save(buf, format="PNG")
+    Image.new("RGB", size, "white").save(buf, format=fmt)
     buf.seek(0)
     return buf
 
@@ -74,6 +75,198 @@ class TestOcrService(unittest.TestCase):
         svc.on_progress = seen.append
         svc.extract_text(_png()); svc.extract_text(_png())
         self.assertEqual(seen, [1, 2])
+
+    def test_max_image_pixels_downscales_4k_image(self):
+        import base64
+        svc, client = _service(reply="ok")
+        svc.max_image_pixels = 1_300_000
+        svc.extract_text(_png(size=(3000, 2000)))
+        url = client.chat.completions.create.call_args[1]["messages"][0]["content"][1]["image_url"]["url"]
+        raw = base64.b64decode(url.split(",", 1)[1])
+        with Image.open(io.BytesIO(raw)) as out_im:
+            self.assertLessEqual(out_im.width * out_im.height, 1_300_000)
+
+    def test_exif_transpose_is_applied(self):
+        import base64
+        buf = io.BytesIO()
+        im = Image.new("RGB", (200, 100), "white")
+        exif = im.getexif()
+        exif[274] = 6  # Orientation: 90 deg CW -> becomes 100x200
+        im.save(buf, format="JPEG", exif=exif.tobytes())
+        buf.seek(0)
+        svc, client = _service(reply="ok")
+        svc.extract_text(buf)
+        url = client.chat.completions.create.call_args[1]["messages"][0]["content"][1]["image_url"]["url"]
+        raw = base64.b64decode(url.split(",", 1)[1])
+        with Image.open(io.BytesIO(raw)) as out_im:
+            self.assertLess(out_im.width, out_im.height)
+
+    def test_ollama_passes_num_ctx_and_paddle_uses_task_prefixes(self):
+        ollama_client = MagicMock()
+        ollama_client.base_url = "http://localhost:11434/v1/"
+        ollama_client.chat.completions.create.return_value.choices = [MagicMock(message=MagicMock(content="done"))]
+        LLMVisionOCRService(ollama_client, "qwen3-vl:2b-instruct").extract_text(_png())
+        kw = ollama_client.chat.completions.create.call_args[1]
+        self.assertEqual(kw["extra_body"], {"options": {"num_ctx": 4096, "repeat_penalty": 1.15}})
+        self.assertEqual(kw["temperature"], 0.0)
+        self.assertEqual(kw["max_tokens"], 2048)
+
+        paddle_client = MagicMock()
+        paddle_client.base_url = "http://localhost:8080/v1/"
+        paddle_client.chat.completions.create.side_effect = [
+            MagicMock(choices=[MagicMock(message=MagicMock(content="text"))]),
+            MagicMock(choices=[MagicMock(message=MagicMock(content="| a | b |"))]),
+            MagicMock(choices=[MagicMock(message=MagicMock(content="chart"))]),
+        ]
+        res = LLMVisionOCRService(paddle_client, "PaddleOCR-VL-1.6").extract_text(_png())
+        self.assertEqual(paddle_client.chat.completions.create.call_count, 3)
+        self.assertEqual(paddle_client.chat.completions.create.call_args_list[0][1]["temperature"], 0.0)
+        self.assertEqual(res.text, "text\n\n| a | b |\n\nchart")
+
+    def test_local_connection_error_has_actionable_hint(self):
+        class APIConnectionError(Exception):
+            pass
+        svc, client = _service(side_effect=APIConnectionError("refused"))
+        client.base_url = "http://localhost:11434/v1"
+        with self.assertRaises(OCRAuthError) as ctx:
+            svc.extract_text(_png())
+        self.assertIn("not reachable", str(ctx.exception))
+
+    def test_standalone_webp_routes_through_llm_vision_with_cancel(self):
+        import tempfile, os
+        client = MagicMock()
+        client.chat.completions.create.return_value.choices = [MagicMock(message=MagicMock(content="webp ok"))]
+        ev = threading.Event()
+        seen = []
+        md = MarkItDown(
+            enable_plugins=True,
+            llm_client=client,
+            llm_model="qwen3-vl:2b",
+            ocr_cancel_event=ev,
+            ocr_progress_callback=seen.append,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "chart.webp")
+            Image.new("RGB", (120, 120), "white").save(p, format="WEBP")
+            res = md.convert(p)
+        self.assertEqual(res.markdown.strip(), "webp ok")
+        self.assertEqual(seen, [1])
+
+    def test_standalone_image_does_not_swallow_cancel_or_retry_auth(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as td:
+            for ext, fmt in ((".png", "PNG"), (".jpg", "JPEG")):
+                p = os.path.join(td, f"scan{ext}")
+                Image.new("RGB", (80, 80), "white").save(p, format=fmt)
+
+                client = MagicMock()
+                ev = threading.Event()
+                ev.set()
+                md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="m", ocr_cancel_event=ev)
+                with self.assertRaises(OCRCancelledError):
+                    md.convert(p)
+                client.chat.completions.create.assert_not_called()
+
+                auth_client = MagicMock()
+                auth_client.chat.completions.create.side_effect = _HttpError(401)
+                md_auth = MarkItDown(enable_plugins=True, llm_client=auth_client, llm_model="m")
+                with self.assertRaises(OCRAuthError):
+                    md_auth.convert(p)
+                self.assertEqual(auth_client.chat.completions.create.call_count, 1)
+
+    def test_paddle_progress_dedup_mid_cancel_and_strict_client_fallback(self):
+        # Single on_progress([1]), dedup identical task outputs, and strict (model, messages) signature
+        seen = []
+        calls = []
+
+        class _StrictCompletions:
+            def create(self, model, messages):
+                calls.append(messages[0]["content"][0]["text"])
+                reply = "dup" if len(calls) < 3 else "chart"
+                return MagicMock(choices=[MagicMock(message=MagicMock(content=reply))])
+
+        paddle_client = MagicMock()
+        paddle_client.base_url = "http://localhost:8080/v1/"
+        paddle_client.chat.completions = _StrictCompletions()
+        svc = LLMVisionOCRService(paddle_client, "PaddleOCR-VL-1.6", on_progress=seen.append)
+        res = svc.extract_text(_png())
+        self.assertEqual(seen, [1])
+        self.assertEqual(res.text, "dup\n\nchart")
+
+        # Strict TypeError fallback also works for Ollama
+        ollama_calls = []
+
+        class _StrictOllama:
+            def create(self, model, messages):
+                ollama_calls.append(model)
+                return MagicMock(choices=[MagicMock(message=MagicMock(content="ok"))])
+
+        ol_client = MagicMock()
+        ol_client.base_url = "http://localhost:11434/v1/"
+        ol_client.chat.completions = _StrictOllama()
+        self.assertEqual(LLMVisionOCRService(ol_client, "qwen3-vl:2b").extract_text(_png()).text, "ok")
+        self.assertEqual(ollama_calls, ["qwen3-vl:2b"])
+
+        # Mid-loop cancellation after first Paddle task
+        ev = threading.Event()
+        mid_client = MagicMock()
+        mid_client.base_url = "http://localhost:8080/v1/"
+
+        def _cancel_after_first(**kw):
+            ev.set()
+            return MagicMock(choices=[MagicMock(message=MagicMock(content="first"))])
+
+        mid_client.chat.completions.create.side_effect = _cancel_after_first
+        with self.assertRaises(OCRCancelledError):
+            LLMVisionOCRService(mid_client, "PaddleOCR-VL-1.6", cancel_event=ev).extract_text(_png())
+        self.assertEqual(mid_client.chat.completions.create.call_count, 1)
+
+    def test_local_not_found_error_has_pull_hint(self):
+        class NotFoundError(Exception):
+            status_code = 404
+        svc, client = _service(side_effect=NotFoundError("not found"))
+        client.base_url = "http://localhost:11434/v1"
+        with self.assertRaises(OCRAuthError) as ctx:
+            svc.extract_text(_png())
+        self.assertIn("ollama pull", str(ctx.exception))
+
+    def test_alpha_modes_composite_white_and_corrupt_stream_falls_back(self):
+        import base64
+        for mode, fmt, img, save_kw in (
+            ("RGBA", "PNG", Image.new("RGBA", (40, 40), (0, 0, 0, 0)), {}),
+            ("LA", "PNG", Image.new("LA", (40, 40), (0, 0)), {}),
+            ("PA", "TIFF", Image.new("PA", (40, 40), (0, 0)), {}),
+            ("P", "PNG", Image.new("RGBA", (40, 40), (0, 0, 0, 0)).convert("P"), {"transparency": 0}),
+        ):
+            buf = io.BytesIO()
+            img.save(buf, format=fmt, **save_kw)
+            buf.seek(0)
+            svc, client = _service(reply="ok")
+            svc.extract_text(buf)
+            url = client.chat.completions.create.call_args[1]["messages"][0]["content"][1]["image_url"]["url"]
+            with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as out_im:
+                r, g, b = out_im.getpixel((20, 20))
+                self.assertGreater(min(r, g, b), 245, msg=f"mode={mode} pixel={(r, g, b)}")
+
+        svc, client = _service(reply="raw")
+        res = svc.extract_text(io.BytesIO(b"not-a-valid-image"))
+        self.assertEqual(res.text, "raw")
+        url = client.chat.completions.create.call_args[1]["messages"][0]["content"][1]["image_url"]["url"]
+        self.assertTrue(url.startswith("data:image/png;base64,"))
+
+    def test_standalone_bmp_and_tiff_route_through_llm_vision(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as td:
+            for ext, fmt in ((".bmp", "BMP"), (".tif", "TIFF"), (".tiff", "TIFF")):
+                p = os.path.join(td, f"scan{ext}")
+                Image.new("RGB", (60, 60), "white").save(p, format=fmt)
+                client = MagicMock()
+                client.chat.completions.create.return_value.choices = [
+                    MagicMock(message=MagicMock(content=f"ok {ext}"))
+                ]
+                md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b")
+                res = md.convert(p)
+                self.assertEqual(res.markdown.strip(), f"ok {ext}")
 
 
 class TestGuiHelpers(unittest.TestCase):

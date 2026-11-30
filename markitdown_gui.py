@@ -71,10 +71,12 @@ PROVIDERS = {
                       models=["mistral-small-latest", "pixtral-large-latest"],
                       key_url="https://console.mistral.ai/api-keys", needs_key=True, edit_url=False),
     "ollama":    dict(label="Ollama (on this computer)", url="http://localhost:11434/v1",
-                      models=["llama3.2-vision", "qwen2.5vl", "llava"],
+                      models=["qwen3-vl:2b-instruct", "qwen3-vl:4b-instruct", "qwen2.5vl:3b"],
                       key_url=None, needs_key=False, edit_url=True),
     "lmstudio":  dict(label="LM Studio (on this computer)", url="http://localhost:1234/v1",
                       models=[], key_url=None, needs_key=False, edit_url=True),
+    "llama_cpp": dict(label="llama.cpp (local server)", url="http://localhost:8080/v1",
+                      models=["PaddleOCR-VL-1.6"], key_url=None, needs_key=False, edit_url=True),
     "custom":    dict(label="Other (any OpenAI-compatible service)", url="", models=[],
                       key_url=None, needs_key=True, edit_url=True),
 }
@@ -103,13 +105,95 @@ def ai_ready(settings):
     if not settings or not settings.get("ai_vision_enabled"):
         return False
     return bool(str(settings.get("api_key", "")).strip()) or not provider_of(settings)[1]["needs_key"]
-# One prompt for both scanned-page OCR and embedded images: transcribe first, then describe visuals.
+# One zero-guessing prompt for scans, charts, diagrams and tables.
 AI_VISION_PROMPT = (
-    "Transcribe all text in this image exactly as written, in its original language, "
-    "keeping the reading order. Format tables as Markdown tables. If the image contains "
-    "a chart, diagram or photo, add a short description of it after the text. "
-    "Return only the result, with no preamble."
+    "Extract everything from this image accurately without guessing:\n"
+    "- Text: transcribe all visible text verbatim in natural reading order and original language.\n"
+    "- Tables (only if real row/column tables exist): format as Markdown tables with headers.\n"
+    "- Charts/plots (only if present): state chart type, title, axis labels with units, and readable data values.\n"
+    "- Diagrams/flowcharts (only if present): list Nodes (exact labels) and Edges as 'Source -> Target (label)'.\n"
+    "Omit any visual section that is absent. For visible text or values that are blurry or cut off, write [UNREADABLE]. "
+    "Return only the extracted result with no preamble."
 )
+
+
+def ensure_local_ollama_running(base_url: str, timeout: float = 15.0) -> bool:
+    """Start `ollama serve` in the background if `base_url` targets local Ollama (:11434) and isn't up yet."""
+    import shutil
+    import subprocess
+    import time
+    import urllib.parse
+    import urllib.request
+
+    parsed = urllib.parse.urlparse((base_url or "").strip())
+    if (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1"} or parsed.port != 11434:
+        return False
+    tags_url = f"{parsed.scheme or 'http'}://{parsed.netloc}/api/tags"
+    try:
+        with urllib.request.urlopen(tags_url, timeout=1.0):
+            return True
+    except Exception:
+        pass
+
+    exe = shutil.which("ollama") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
+    )
+    if not exe or not os.path.isfile(exe):
+        return False
+
+    kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        # Detach from parent console/job so Ollama stays alive after CLI/GUI returns.
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    try:
+        subprocess.Popen([exe, "serve"], **kwargs)
+    except Exception:
+        return False
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(tags_url, timeout=1.0):
+                return True
+        except Exception:
+            time.sleep(0.4)
+    return False
+
+
+def check_vlm_endpoint(base_url: str, model: str = "", api_key: str = "", timeout: float = 5.0) -> tuple[bool, str]:
+    """Check if an OpenAI-compatible /models endpoint is reachable and whether `model` is loaded."""
+    import urllib.error
+    import urllib.request
+
+    url = (base_url or "").strip().rstrip("/")
+    if not url.lower().startswith(("http://", "https://")):
+        return False, "[FAIL] Enter a valid http:// or https:// Base URL first."
+
+    req = urllib.request.Request(f"{url}/models")
+    if (api_key or "").strip():
+        req.add_header("Authorization", f"Bearer {api_key.strip()}")
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        return False, f"[FAIL] Server returned HTTP {e.code} {e.reason}."
+    except ValueError:
+        return False, f"[FAIL] Server at {url} returned invalid JSON."
+    except Exception as e:
+        return False, f"[FAIL] Cannot reach {url}: {getattr(e, 'reason', e)}"
+
+    data = payload.get("data") if isinstance(payload, dict) else None
+    items = data if isinstance(data, list) else []
+    ids = [m.get("id", "") for m in items if isinstance(m, dict) and m.get("id")]
+    target = (model or "").strip()
+    if target and ids and target not in ids and f"{target}:latest" not in ids:
+        hint = f" Run: ollama pull {target}" if ":11434" in url else ""
+        return False, f"[WARN] Connected, but '{target}' is not listed.{hint}"
+    return True, f"[OK] Connected ({len(ids)} model(s) listed)." if ids else "[OK] Connected."
 PPT_EXTENSIONS = {".ppt", ".pptx", ".pptm", ".pps", ".ppsx"}
 
 # ── Colour palette ────────────────────────────────────────────────────────────
@@ -327,12 +411,13 @@ def flat_btn(parent, text, command, bg=C_PRIMARY, fg="white",
              padx=16, pady=6, width=None):
     cfg = dict(text=text, command=command, bg=bg, fg=fg,
                activebackground=active_bg, activeforeground=fg,
+               disabledforeground=C_SUBTEXT,
                font=font, relief="flat", bd=0, cursor="hand2",
                padx=padx, pady=pady)
     if width: cfg["width"] = width
     btn = tk.Button(parent, **cfg)
-    btn.bind("<Enter>", lambda e: btn.config(bg=active_bg))
-    btn.bind("<Leave>", lambda e: btn.config(bg=bg))
+    btn.bind("<Enter>", lambda e: btn.config(bg=active_bg) if str(btn["state"]) != "disabled" else None)
+    btn.bind("<Leave>", lambda e: btn.config(bg=bg) if str(btn["state"]) != "disabled" else None)
     return btn
 
 
@@ -356,7 +441,7 @@ class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, settings, on_saved):
         super().__init__(parent)
         self.title("Text Recognition Settings")
-        self.geometry("520x720")
+        self.geometry("520x740")
         self.resizable(False, False)
         self.configure(bg=C_BG)
         self.transient(parent)
@@ -401,8 +486,8 @@ class SettingsDialog(tk.Toplevel):
         self._labels = {k: v["label"] for k, v in PROVIDERS.items()}
         self._var_prov = tk.StringVar(value=self._labels[prov_key])
         self._cmb_prov = ttk.Combobox(row_p, textvariable=self._var_prov, state="readonly",
-                                      values=list(self._labels.values()), font=FONT_BODY, width=38)
-        self._cmb_prov.pack(side="left")
+                                      values=list(self._labels.values()), font=FONT_BODY)
+        self._cmb_prov.pack(side="left", fill="x", expand=True)
         self._cmb_prov.bind("<<ComboboxSelected>>", lambda e: self._on_prov())
 
         # Model (editable: the list is only suggestions)
@@ -412,8 +497,8 @@ class SettingsDialog(tk.Toplevel):
                  width=9, anchor="w").pack(side="left")
         self._var_model = tk.StringVar(value=self._s.get("model", ""))
         self._cmb = ttk.Combobox(row_m, textvariable=self._var_model,
-                                  font=FONT_BODY, width=38)
-        self._cmb.pack(side="left")
+                                  font=FONT_BODY)
+        self._cmb.pack(side="left", fill="x", expand=True)
         tk.Label(self, text="Pick one or type any model name the service offers.",
                  font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG
                  ).pack(anchor="w", padx=(p + 70, p), pady=(0, 10))
@@ -427,10 +512,10 @@ class SettingsDialog(tk.Toplevel):
         self._ent.pack(side="left", fill="x", expand=True)
         self._ent.insert(0, self._s.get("api_key", ""))
         self._var_show = tk.BooleanVar()
-        ttk.Checkbutton(kf, text="Show", variable=self._var_show,
-                        command=lambda: self._ent.config(
-                            show="" if self._var_show.get() else "•")
-                        ).pack(side="right", padx=(6, 0))
+        self._chk_show = ttk.Checkbutton(kf, text="Show", variable=self._var_show,
+                                         command=lambda: self._ent.config(
+                                             show="" if self._var_show.get() else "•"))
+        self._chk_show.pack(side="right", padx=(6, 0))
 
         self._lbl_help = tk.Label(self, text="",
             font=FONT_LINK, fg=C_PRIMARY,
@@ -441,11 +526,18 @@ class SettingsDialog(tk.Toplevel):
         # Base URL: filled in for known services, editable for local servers and "Other".
         tk.Label(self, text="Service address (Base URL):", font=FONT_BODY, fg=C_TEXT, bg=C_BG
                  ).pack(anchor="w", padx=p, pady=(0, 4))
-        self._ent_url = ttk.Entry(self)
-        self._ent_url.pack(fill="x", padx=p)
+        uf = tk.Frame(self, bg=C_BG)
+        uf.pack(fill="x", padx=p)
+        self._ent_url = ttk.Entry(uf)
+        self._ent_url.pack(side="left", fill="x", expand=True)
+        self._btn_test = ttk.Button(uf, text="Test Connection", command=self._test_connection)
+        self._btn_test.pack(side="right", padx=(6, 0))
         self._lbl_url_hint = tk.Label(self, text="", font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG,
                                       justify="left")
-        self._lbl_url_hint.pack(anchor="w", padx=p, pady=(2, 10))
+        self._lbl_url_hint.pack(anchor="w", padx=p, pady=(2, 2))
+        self._lbl_test = tk.Label(self, text="", font=FONT_CAPTION, fg=C_SUBTEXT, bg=C_BG,
+                                  justify="left", wraplength=480)
+        self._lbl_test.pack(anchor="w", padx=p, pady=(0, 8))
 
         tk.Frame(self, bg=C_SEP, height=1).pack(fill="x", padx=p, pady=(0, 10))
 
@@ -464,13 +556,14 @@ class SettingsDialog(tk.Toplevel):
 
         bf = tk.Frame(self, bg=C_BG)
         bf.pack(side="bottom", fill="x", padx=p, pady=(0, p))
+        tk.Frame(self, bg=C_SEP, height=1).pack(side="bottom", fill="x", padx=p, pady=(0, PAD_SM))
         flat_btn(bf, "Save", self._save, padx=18, pady=7).pack(side="right")
         flat_btn(bf, "Cancel", self.destroy,
                  bg=C_BTN_SEC, fg=C_TEXT, active_bg=C_BTN_SECH,
                  padx=14, pady=7).pack(side="right", padx=(0, 8))
 
         self._ai_widgets = [w for w in (self._cmb_prov, self._cmb, self._ent, self._ent_url,
-                                        *kf.winfo_children())
+                                        self._btn_test, *kf.winfo_children())
                             if isinstance(w, ttk.Widget)]
         self._on_prov(initial=True)
         self._on_mode()
@@ -485,11 +578,16 @@ class SettingsDialog(tk.Toplevel):
             w.state(["!disabled"] if on else ["disabled"])
         if on:
             self._apply_url_state()
+        else:
+            self._lbl_help.config(fg=C_SUBTEXT, cursor="")
 
     def _apply_url_state(self):
         """Known services show their fixed address; local and 'Other' stay editable."""
         info = PROVIDERS[self._prov_key()]
         self._ent_url.state(["!disabled"] if info["edit_url"] else ["disabled"])
+        self._ent.state(["!disabled"] if info["needs_key"] else ["disabled"])
+        self._chk_show.state(["!disabled"] if info["needs_key"] else ["disabled"])
+        self._lbl_help.config(fg=C_PRIMARY, cursor="hand2" if info["key_url"] else "")
 
     def _on_prov(self, initial=False):
         key = self._prov_key()
@@ -507,14 +605,41 @@ class SettingsDialog(tk.Toplevel):
         self._lbl_url_hint.config(text={
             "ollama": "Ollama must be running. It does not need an API key.",
             "lmstudio": "Start the local server in LM Studio first. It does not need an API key.",
+            "llama_cpp": "Start llama-server (with PaddleOCR-VL GGUF + mmproj) first. No API key needed.",
             "custom": "The address of any service that follows the OpenAI chat API.",
         }.get(key, ""))
+        self._lbl_test.config(text="")
         self._lbl_help.config(text="Get an API key" if info["key_url"] else "")
         self._lbl_help.config(cursor="hand2" if info["key_url"] else "")
         if not initial or self._var_mode.get() == "ai":
             self._apply_url_state()
 
+    def _test_connection(self):
+        url = self._ent_url.get().strip()
+        model = self._var_model.get().strip()
+        key = self._ent.get().strip()
+        self._btn_test.state(["disabled"])
+        self._lbl_test.config(text="Testing connection...", fg=C_SUBTEXT)
+
+        def worker():
+            ensure_local_ollama_running(url)
+            ok, msg = check_vlm_endpoint(url, model=model, api_key=key)
+            def done():
+                if not self.winfo_exists():
+                    return
+                if self._var_mode.get() == "ai":
+                    self._btn_test.state(["!disabled"])
+                self._lbl_test.config(text=msg, fg=C_SUCCESS if ok else C_DANGER)
+            try:
+                self.after(0, done)
+            except (tk.TclError, RuntimeError):
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _open_help(self):
+        if self._var_mode.get() != "ai":
+            return
         url = PROVIDERS[self._prov_key()]["key_url"]
         if url:
             webbrowser.open(url)
@@ -568,6 +693,13 @@ def create_markitdown_instance(settings=None, cancel_event=None, on_progress=Non
         # Local servers ignore the key, but the client library still wants a non-empty one.
         api_key = str(settings.get("api_key", "")).strip() or "not-needed"
         base_url, default_model = ai_endpoint(settings)
+        model_name = (settings.get("model") or "").strip() or default_model
+        _, prov_info = provider_of(settings)
+        # Cap image pixel area on local 6 GB GPUs so high-res scans do not OOM.
+        max_pixels = None
+        if not prov_info["needs_key"]:
+            ensure_local_ollama_running(base_url)
+            max_pixels = 2_048_000 if "paddleocr-vl" in model_name.lower() else 1_300_000
         try:
             from openai import OpenAI
             client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=2)
@@ -576,11 +708,12 @@ def create_markitdown_instance(settings=None, cancel_event=None, on_progress=Non
                 md = MarkItDown(
                     enable_plugins=True,
                     llm_client=client,
-                    llm_model=(settings.get("model") or "").strip() or default_model,
+                    llm_model=model_name,
                     llm_prompt=AI_VISION_PROMPT,
                     compress_images=settings.get("compress_images", True),
                     ocr_cancel_event=cancel_event,
                     ocr_progress_callback=on_progress,
+                    ocr_max_image_pixels=max_pixels,
                 )
                 return md, None, True
         except Exception as e:
@@ -704,10 +837,10 @@ class MarkItDownTab(tk.Frame):
         lbl_ai.pack(side="right")
         lbl_ai.bind("<Button-1>", lambda e: self._open_settings())
 
-        lbl_cfg = tk.Label(bar, text="Settings  ",
+        lbl_cfg = tk.Label(bar, text="Settings",
                            font=FONT_LINK,
                            fg=C_PRIMARY, bg=C_BG, cursor="hand2")
-        lbl_cfg.pack(side="right")
+        lbl_cfg.pack(side="right", padx=(0, 8))
         lbl_cfg.bind("<Button-1>", lambda e: self._open_settings())
 
         # ── Drop zone ──
@@ -751,10 +884,10 @@ class MarkItDownTab(tk.Frame):
             bann.pack(fill="x", padx=PAD, pady=(0, 6))
             tk.Label(bann, text=f"  {len(remaining)} file(s) in queue",
                      font=FONT_SMALL, fg="#1565C0", bg="#E3F2FD").pack(side="left")
-            lbl_x = tk.Label(bann, text="Clear  ",
+            lbl_x = tk.Label(bann, text="Clear",
                              font=FONT_LINK,
                              fg=C_SUBTEXT, bg="#E3F2FD", cursor="hand2")
-            lbl_x.pack(side="right")
+            lbl_x.pack(side="right", padx=(0, 6))
             lbl_x.bind("<Button-1>", lambda e: self._clear_queue())
 
         return outer
@@ -1497,7 +1630,7 @@ class PptToPdfTab(tk.Frame):
         self._build()
 
     def _build(self):
-        frm_in = ttk.LabelFrame(self, text=" File / Folder PowerPoint ", padding=(PAD, PAD_SM))
+        frm_in = ttk.LabelFrame(self, text=" PowerPoint Files or Folder ", padding=(PAD, PAD_SM))
         frm_in.pack(fill="x", padx=PAD, pady=(PAD, PAD_SM))
         self._var_in = tk.StringVar()
         ttk.Entry(frm_in, textvariable=self._var_in, font=FONT_BODY
@@ -1930,7 +2063,7 @@ class WordToPdfTab(tk.Frame):
         self._build()
 
     def _build(self):
-        frm_in = ttk.LabelFrame(self, text=" File / Folder Word ", padding=(PAD, PAD_SM))
+        frm_in = ttk.LabelFrame(self, text=" Word Files or Folder ", padding=(PAD, PAD_SM))
         frm_in.pack(fill="x", padx=PAD, pady=(PAD, PAD_SM))
         self._var_in = tk.StringVar()
         ttk.Entry(frm_in, textvariable=self._var_in, font=FONT_BODY).pack(fill="x", pady=(0, 6))
@@ -2238,8 +2371,10 @@ class PdfMergerTab(tk.Frame):
         top = ttk.Frame(self)
         top.pack(fill="x", padx=PAD, pady=(PAD, PAD_SM))
         for lbl, cmd in [("Add Files...", self._add_files),
-                          ("Add Folder...", self._add_folder),
-                          ("Move Up", self._move_up), ("Move Down", self._move_down),
+                          ("Add Folder...", self._add_folder)]:
+            ttk.Button(top, text=lbl, command=cmd).pack(side="left", padx=(0, 6))
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=(2, 8), pady=2)
+        for lbl, cmd in [("Move Up", self._move_up), ("Move Down", self._move_down),
                           ("Remove", self._remove), ("Clear", self._clear)]:
             ttk.Button(top, text=lbl, command=cmd).pack(side="left", padx=(0, 6))
 
@@ -2578,7 +2713,7 @@ class PdfOptimizerTab(tk.Frame):
 
         br_pick = tk.Frame(self._frm_drop, bg=C_WHITE)
         br_pick.pack()
-        flat_btn(br_pick, "Choose PDF...", self._choose_file, padx=14, pady=5).pack(side="left")
+        ttk.Button(br_pick, text="Choose PDF...", command=self._choose_file).pack(side="left")
 
         self._setup_dnd()
 
@@ -2629,7 +2764,7 @@ class PdfOptimizerTab(tk.Frame):
 
         self._btn_start = flat_btn(act, "Compress", self._start_compress, padx=16, pady=6)
         self._btn_start.pack(side="left", padx=(0, 8))
-        self._btn_start.config(state="disabled")
+        self._btn_start.config(state="disabled", bg=C_BTN_SEC)
 
         self._btn_cancel = flat_btn(act, "Cancel", self._cancel_compress,
                                     bg=C_BTN_SEC, fg=C_TEXT, active_bg=C_BTN_SECH,
@@ -2720,7 +2855,7 @@ class PdfOptimizerTab(tk.Frame):
                 if info.is_valid:
                     break
                 if attempt < max_retries:
-                    pw = simpledialog.askstring("Password Salah",
+                    pw = simpledialog.askstring("Wrong Password",
                         f"Wrong password. Try again ({attempt}/{max_retries}):",
                         show="*")
                     if not pw:
@@ -2757,7 +2892,7 @@ class PdfOptimizerTab(tk.Frame):
         out_path = build_output_path(path)
         self._var_out.set(str(out_path))
 
-        self._btn_start.config(state="normal")
+        self._btn_start.config(state="normal", bg=C_PRIMARY)
         self._var_status.set("Ready. Pick a level and click 'Compress'.")
         self._log_msg(f"[INFO] Loaded: {path.name} ({format_size(info.file_size)}, {info.page_count} pages)")
 
@@ -2798,7 +2933,7 @@ class PdfOptimizerTab(tk.Frame):
         # Confirm very large files
         if self._inspect_info and self._inspect_info.file_size > 500 * 1024 * 1024:
             if not messagebox.askyesno(
-                "File Sangat Besar",
+                "Large File",
                 f"This file is very large ({format_size(self._inspect_info.file_size)}).\n"
                 "Compression may take a long time.\n\nContinue?"):
                 return
@@ -2822,7 +2957,7 @@ class PdfOptimizerTab(tk.Frame):
 
         self._is_running = True
         self._cancel_event.clear()
-        self._btn_start.config(state="disabled")
+        self._btn_start.config(state="disabled", bg=C_BTN_SEC)
         self._btn_cancel.config(state="normal", bg=C_DANGER, fg="white")
         self._pbar["value"] = 0
         self._frm_res.pack_forget()
@@ -2910,7 +3045,7 @@ class PdfOptimizerTab(tk.Frame):
 
     def _on_done(self, res: pdf_optimizer.OptimizationResult):
         self._is_running = False
-        self._btn_start.config(state="normal")
+        self._btn_start.config(state="normal", bg=C_PRIMARY)
         self._btn_cancel.config(state="disabled", bg=C_BTN_SEC, fg=C_TEXT)
         self._last_result = res
 
@@ -2973,7 +3108,7 @@ class PdfOptimizerTab(tk.Frame):
 
     def _on_cancelled(self):
         self._is_running = False
-        self._btn_start.config(state="normal")
+        self._btn_start.config(state="normal", bg=C_PRIMARY)
         self._btn_cancel.config(state="disabled", bg=C_BTN_SEC, fg=C_TEXT)
         self._pbar["value"] = 0
         self._var_status.set("Compression cancelled.")
@@ -2981,7 +3116,7 @@ class PdfOptimizerTab(tk.Frame):
 
     def _on_error(self, err_msg: str, is_permission: bool = False):
         self._is_running = False
-        self._btn_start.config(state="normal")
+        self._btn_start.config(state="normal", bg=C_PRIMARY)
         self._btn_cancel.config(state="disabled", bg=C_BTN_SEC, fg=C_TEXT)
         self._pbar["value"] = 0
         self._var_status.set("Failed.")

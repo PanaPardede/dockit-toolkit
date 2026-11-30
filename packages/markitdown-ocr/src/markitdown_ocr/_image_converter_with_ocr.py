@@ -18,5 +18,5 @@ class ImageConverterWithOCR(DocumentConverter):
         return ext in IMAGE_EXTENSIONS or (mime.startswith("image/") and "svg" not in mime)
 
     def convert(self, file_stream: BinaryIO, stream_info: StreamInfo, **kwargs: Any) -> DocumentConverterResult:
-        result = self.ocr_service.extract_text(file_stream)
+        result = self.ocr_service.extract_text(file_stream, stream_info=stream_info)
         return DocumentConverterResult(markdown=result.text.strip())

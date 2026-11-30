@@ -50,6 +50,7 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
             compress_images=compress_images,
             cancel_event=kwargs.get("ocr_cancel_event"),
             on_progress=kwargs.get("ocr_progress_callback"),
+            max_image_pixels=kwargs.get("ocr_max_image_pixels"),
         )
 
     # Remove built-in converters that are replaced by OCR-enhanced versions.
@@ -61,6 +62,8 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
         "PptxConverter",
         "XlsxConverter",
     }
+    if ocr_service is not None:
+        builtins_to_replace.add("ImageConverter")
     if hasattr(markitdown, "_converters"):
         markitdown._converters = [
             reg
@@ -88,9 +91,9 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
         XlsxConverterWithOCR(ocr_service=ocr_service), priority=PRIORITY_OCR_ENHANCED
     )
 
-    # Image files: the built-in ImageConverter already reads them with an LLM, so only
-    # add OCR for image files when a non-LLM service (offline OCR) was passed in.
-    if ocr_service is not None and not isinstance(ocr_service, LLMVisionOCRService):
+    # Route all supported image extensions through ocr_service (covers .webp/.bmp/.tiff
+    # and forwards compress_images, cancel_event, on_progress and max_image_pixels).
+    if ocr_service is not None:
         markitdown.register_converter(
             ImageConverterWithOCR(ocr_service=ocr_service), priority=PRIORITY_OCR_ENHANCED
         )

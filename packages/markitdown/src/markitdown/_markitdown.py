@@ -646,7 +646,7 @@ class MarkItDown:
                         res = converter.convert(file_stream, stream_info, **_kwargs)
                     except Exception as exc:
                         if (
-                            exc.__class__.__name__ == "OCRQuotaExceededError"
+                            any(cls.__name__ == "OCRFatalError" for cls in type(exc).__mro__)
                             or getattr(exc, "status_code", None) == 429
                         ):
                             raise

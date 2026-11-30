@@ -5,10 +5,19 @@ Provides LLM Vision-based image text extraction.
 
 import base64
 import io
+import math
 from typing import Any, BinaryIO
 from dataclasses import dataclass
 
 from markitdown import StreamInfo
+
+
+_PADDLE_VL_TASKS = (
+    "OCR:",
+    "Table Recognition:",
+    "Chart Recognition:",
+)
+_OLLAMA_LOCAL_OPTIONS = {"options": {"num_ctx": 4096, "repeat_penalty": 1.15}}
 
 
 class OCRFatalError(Exception):
@@ -137,15 +146,17 @@ class LLMVisionOCRService:
         compress_images: bool = True,
         cancel_event: Any = None,
         on_progress: Any = None,
+        max_image_pixels: int | None = None,
     ) -> None:
         """
         Initialize LLM Vision OCR service.
 
         Args:
             client: OpenAI-compatible client
-            model: Model name (e.g., 'gpt-4o', 'gemini-3.6-flash')
+            model: Model name (e.g., 'gpt-4o', 'qwen3-vl:2b')
             default_prompt: Default prompt for OCR extraction
             compress_images: Whether to resize and compress images before API calls
+            max_image_pixels: Optional pixel-area cap (width * height) for local 6 GB GPUs
         """
         self.client = client
         self.model = model
@@ -157,7 +168,99 @@ class LLMVisionOCRService:
         self.compress_images = compress_images
         self.cancel_event = cancel_event
         self.on_progress = on_progress  # called with the 1-based image count before each request
+        self.max_image_pixels = max_image_pixels
         self.images_sent = 0
+
+    def _prepare_data_uri(
+        self,
+        image_stream: BinaryIO,
+        should_compress: bool,
+        stream_info: StreamInfo | None,
+    ) -> str:
+        """Encode image stream as a base64 data URI, applying EXIF transpose and resizing."""
+        if should_compress:
+            try:
+                from PIL import Image, ImageOps
+
+                with Image.open(image_stream) as opened:
+                    img = ImageOps.exif_transpose(opened)
+                    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+                        bg = Image.new("RGB", img.size, (255, 255, 255))
+                        if img.mode != "RGBA":
+                            img = img.convert("RGBA")
+                        bg.paste(img, mask=img.split()[3])
+                        img = bg
+                    elif img.mode != "RGB":
+                        img = img.convert("RGB")
+
+                    resample_filter = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
+                    if self.max_image_pixels and img.width * img.height > self.max_image_pixels:
+                        scale = math.sqrt(self.max_image_pixels / (img.width * img.height))
+                        img = img.resize(
+                            (max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                            resample_filter,
+                        )
+                    # Max 1600px: 1024px made small print on full A4 scans unreadable
+                    img.thumbnail((1600, 1600), resample_filter)
+
+                    out_stream = io.BytesIO()
+                    img.save(out_stream, format="JPEG", quality=85, optimize=True)
+                    b64_jpeg = base64.b64encode(out_stream.getvalue()).decode("utf-8")
+                    return f"data:image/jpeg;base64,{b64_jpeg}"
+            except Exception:
+                pass
+
+        image_stream.seek(0)
+        content_type: str | None = stream_info.mimetype if stream_info else None
+        if not content_type:
+            try:
+                from PIL import Image
+
+                image_stream.seek(0)
+                with Image.open(image_stream) as img:
+                    fmt = img.format.lower() if img.format else "png"
+                    content_type = f"image/{fmt}"
+            except Exception:
+                content_type = "image/png"
+
+        image_stream.seek(0)
+        base64_image = base64.b64encode(image_stream.read()).decode("utf-8")
+        return f"data:{content_type};base64,{base64_image}"
+
+    def _call_chat(
+        self,
+        prompt_text: str,
+        data_uri: str,
+        temperature: float | None = None,
+        extra_body: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
+        """Issue one chat-completions vision call, falling back cleanly for mocks/older clients."""
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            }
+        ]
+        kwargs: dict[str, Any] = {"timeout": 90.0}  # dense full-page scans regularly take 20-60 s
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        if extra_body is not None:
+            kwargs["extra_body"] = extra_body
+
+        try:
+            response = self.client.chat.completions.create(model=self.model, messages=messages, **kwargs)
+        except TypeError:
+            # Fallback for clients/mocks that only accept (model, messages)
+            response = self.client.chat.completions.create(model=self.model, messages=messages)
+
+        text = response.choices[0].message.content
+        return text.strip() if text else ""
 
     def extract_text(
         self,
@@ -182,90 +285,37 @@ class LLMVisionOCRService:
             self.on_progress(self.images_sent)
 
         should_compress = self.compress_images if compress_images is None else compress_images
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        is_local = "localhost" in base_url or "127.0.0.1" in base_url
+        is_ollama = ":11434" in base_url
+        is_paddle = "paddleocr-vl" in (self.model or "").lower()
 
         try:
             image_stream.seek(0)
-            data_uri: str | None = None
+            data_uri = self._prepare_data_uri(image_stream, should_compress, stream_info)
 
-            if should_compress:
-                try:
-                    from PIL import Image
-
-                    img = Image.open(image_stream)
-                    # Convert to RGB (composite alpha on white background if transparent)
-                    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-                        bg = Image.new("RGB", img.size, (255, 255, 255))
-                        if img.mode != "RGBA":
-                            img = img.convert("RGBA")
-                        bg.paste(img, mask=img.split()[3])
-                        img = bg
-                    elif img.mode != "RGB":
-                        img = img.convert("RGB")
-
-                    # Max 1600px: 1024px made small print on full A4 scans unreadable
-                    resample_filter = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
-                    img.thumbnail((1600, 1600), resample_filter)
-
-                    # Compress to JPEG (quality 80, optimize=True)
-                    out_stream = io.BytesIO()
-                    img.save(out_stream, format="JPEG", quality=80, optimize=True)
-                    out_stream.seek(0)
-                    b64_jpeg = base64.b64encode(out_stream.read()).decode("utf-8")
-                    data_uri = f"data:image/jpeg;base64,{b64_jpeg}"
-                except Exception:
-                    data_uri = None
-
-            if not data_uri:
-                image_stream.seek(0)
-                content_type: str | None = None
-                if stream_info:
-                    content_type = stream_info.mimetype
-
-                if not content_type:
-                    try:
-                        from PIL import Image
-
-                        image_stream.seek(0)
-                        img = Image.open(image_stream)
-                        fmt = img.format.lower() if img.format else "png"
-                        content_type = f"image/{fmt}"
-                    except Exception:
-                        content_type = "image/png"
-
-                image_stream.seek(0)
-                base64_image = base64.b64encode(image_stream.read()).decode("utf-8")
-                data_uri = f"data:{content_type};base64,{base64_image}"
-
-            actual_prompt = prompt or self.default_prompt
-            messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": actual_prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": data_uri},
-                        },
-                    ],
-                }
-            ]
-
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    timeout=90.0,  # dense full-page scans regularly take 20-60 s
-                )
-            except TypeError:
-                # Fallback for clients/mocks that do not accept timeout kwarg
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
+            if is_paddle:
+                # PaddleOCR-VL uses short task prefixes with deterministic decoding
+                parts: list[str] = []
+                for task_prefix in _PADDLE_VL_TASKS:
+                    if self.cancel_event is not None and self.cancel_event.is_set():
+                        raise OCRCancelledError("Cancelled by user")
+                    part = self._call_chat(task_prefix, data_uri, temperature=0.0)
+                    if part and part not in parts:
+                        parts.append(part)
+                text = "\n\n".join(parts)
+            else:
+                actual_prompt = prompt or self.default_prompt
+                text = self._call_chat(
+                    actual_prompt,
+                    data_uri,
+                    temperature=0.0 if is_local else None,
+                    max_tokens=2048 if is_local else None,
+                    extra_body=_OLLAMA_LOCAL_OPTIONS if is_ollama else None,
                 )
 
-            text = response.choices[0].message.content
             return OCRResult(
-                text=text.strip() if text else "",
+                text=text,
                 backend_used="llm_vision",
             )
         except OCRFatalError:
@@ -274,7 +324,13 @@ class LLMVisionOCRService:
             if is_quota_or_rate_limit_error(e):
                 raise OCRQuotaExceededError(f"AI Vision Quota/Rate Limit Exceeded: {e}") from e
             if is_auth_or_config_error(e):
-                raise OCRAuthError(f"AI Vision request rejected: {e}") from e
+                hint = ""
+                if is_local and e.__class__.__name__ == "APIConnectionError":
+                    hint = f" Local server at {base_url} is not reachable — start Ollama or llama-server first."
+                elif is_local and (e.__class__.__name__ == "NotFoundError" or getattr(e, "status_code", None) == 404):
+                    hint = f" Model '{self.model}' was not found — pull or load it first (e.g. ollama pull {self.model})."
+                detail = str(e).rstrip(".")
+                raise OCRAuthError(f"AI Vision request rejected: {detail}.{hint}" if hint else f"AI Vision request rejected: {e}") from e
             # Transient failure (timeout, 5xx): keep going, but leave a visible marker
             # instead of silently dropping this image's content.
             reason = f"{e.__class__.__name__}: {str(e)[:120]}"
