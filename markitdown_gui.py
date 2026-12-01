@@ -105,12 +105,11 @@ def ai_ready(settings):
     if not settings or not settings.get("ai_vision_enabled"):
         return False
     return bool(str(settings.get("api_key", "")).strip()) or not provider_of(settings)[1]["needs_key"]
-# Crisp direct prompt: covers full multi-quadrant slides/tables cleanly without 2B prompt echo.
+# Two-part prompt so AI Vision covers both verbatim text/tables and visual figures without fabricating details.
 AI_VISION_PROMPT = (
-    "Transcribe all visible text, headings, and figure labels across the entire image in reading order. "
-    "Format every table as a Markdown table. "
-    "For charts or technical diagrams, state the title, axis values, or labeled callouts. "
-    "Output only the extracted content without code fences or commentary."
+    "For this image, output two short sections:\n"
+    "1) Text & Tables: transcribe all visible text verbatim and format any table as a Markdown table.\n"
+    "2) Figures: for any photo, chart, map, seismic image, or diagram, write one short sentence saying what the picture visually shows without guessing."
 )
 
 _OWNED_LOCAL_PROCS: list = []
@@ -192,13 +191,19 @@ def ensure_local_vlm_running(
     if not cmd:
         return False
 
-    kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
     if os.name == "nt":
-        # Detach from parent console/job so the local server stays alive after CLI/GUI returns.
-        kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
+        # CREATE_NO_WINDOW alone (never combined with DETACHED_PROCESS) hides the console
+        # for Ollama/llama-server and all spawned GPU runner child processes on Windows.
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = si
     try:
         proc = subprocess.Popen(cmd, **kwargs)
     except Exception:

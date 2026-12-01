@@ -190,16 +190,17 @@ def _dedupe_repeated_lines(text: str) -> str:
             if prev == s:
                 continue
             run = 1
+        elif len(s) > 40:
+            if s in seen_long:
+                continue
+            seen_long.add(s)
+            run = 1
         elif s and s == prev:
             run += 1
             if run > 2:
                 continue
         else:
             run = 1
-            if len(s) > 40:
-                if s in seen_long:
-                    continue
-                seen_long.add(s)
         prev = s
         out.append(line)
     return "\n".join(_collapse_repeated_blocks(out)).strip()

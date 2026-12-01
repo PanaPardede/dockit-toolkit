@@ -289,11 +289,13 @@ class TestOcrService(unittest.TestCase):
             self.assertEqual(client.chat.completions.create.call_count, 1)
 
     def test_vlm_collapses_repetition_loops(self):
-        looped = "Title\n" + ("1\n" * 40) + ("[UNREADABLE]\n" * 30) + "End"
+        long_dup = "- The diagram shows layers of sedimentary rock and trapped oil.\n"
+        looped = "Title\n" + ("1\n" * 40) + ("[UNREADABLE]\n" * 30) + (long_dup * 2) + "End"
         svc, _ = _service(reply=looped)
         res = svc.extract_text(_png())
         self.assertLessEqual(res.text.splitlines().count("1"), 3)
         self.assertLessEqual(res.text.splitlines().count("[UNREADABLE]"), 1)
+        self.assertEqual(res.text.count(long_dup.strip()), 1)
         self.assertIn("Title", res.text)
         self.assertIn("End", res.text)
 

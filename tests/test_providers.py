@@ -126,6 +126,11 @@ def test_ensure_local_ollama_running():
     ):
         assert ensure_local_ollama_running("http://127.0.0.1:11434/v1", timeout=2.0)
         assert popen.call_args[0][0] == ["ollama.exe", "serve"]
+        import os, subprocess
+        if os.name == "nt":
+            flags = popen.call_args[1].get("creationflags", 0)
+            assert flags & subprocess.CREATE_NO_WINDOW
+            assert not (flags & subprocess.DETACHED_PROCESS)
 
     calls_llama = {"n": 0}
     def _flaky_llama(*_a, **_kw):
