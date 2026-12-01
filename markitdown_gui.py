@@ -107,13 +107,11 @@ def ai_ready(settings):
     return bool(str(settings.get("api_key", "")).strip()) or not provider_of(settings)[1]["needs_key"]
 # One zero-guessing prompt for scans, charts, diagrams and tables.
 AI_VISION_PROMPT = (
-    "Extract everything from this image accurately without guessing:\n"
-    "- Text: transcribe all visible text verbatim in natural column-by-column reading order and original language.\n"
-    "- Tables (only if real row/column tables exist): format as Markdown tables with headers.\n"
-    "- Charts/plots (only if present): state chart type, title, axis labels with units, and readable data values.\n"
-    "- Diagrams/illustrations (only if present): for flowcharts list Nodes and 'Source -> Target (label)'; for equipment or technical drawings describe the figure and list all labeled callouts/parts.\n"
-    "Omit any visual section that is absent. For visible text or values that are blurry or cut off, write [UNREADABLE]. "
-    "Return only the extracted result with no preamble."
+    "Transcribe all visible text verbatim in natural reading order and original language. "
+    "Format any real table as a Markdown table. "
+    "If a chart or plot is shown, briefly state its type, axes with units, and readable values; "
+    "if a diagram or technical drawing is shown, describe its flow or labeled parts. "
+    "Skip unreadable tiny labels, never guess or repeat lines, and return only the extracted content."
 )
 
 _OWNED_LOCAL_PROCS: list = []

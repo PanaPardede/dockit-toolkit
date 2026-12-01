@@ -288,6 +288,66 @@ class TestOcrService(unittest.TestCase):
             self.assertIn("CLEAN VISION MARKDOWN", res.markdown)
             self.assertEqual(client.chat.completions.create.call_count, 1)
 
+    def test_vlm_collapses_repetition_loops(self):
+        looped = "Title\n" + ("1\n" * 40) + ("[UNREADABLE]\n" * 30) + "End"
+        svc, _ = _service(reply=looped)
+        res = svc.extract_text(_png())
+        self.assertLessEqual(res.text.splitlines().count("1"), 3)
+        self.assertLessEqual(res.text.splitlines().count("[UNREADABLE]"), 1)
+        self.assertIn("Title", res.text)
+        self.assertIn("End", res.text)
+
+    def test_vlm_collapses_repeated_multiline_blocks_and_preserves_legit_lines(self):
+        block = "Zone A\nPorosity 18%\nSw 32%"
+        # Consecutive + near-consecutive repeats (with blank line and 1 stray line) collapse to 1 copy
+        looped = f"Header\n{block}\n\n{block}\nNote\n{block}\nFooter"
+        svc, _ = _service(reply=looped)
+        res = svc.extract_text(_png())
+        self.assertEqual(res.text.count("Zone A"), 1)
+        self.assertEqual(res.text.count("Porosity 18%"), 1)
+        self.assertIn("Header", res.text)
+        self.assertIn("Note", res.text)
+        self.assertIn("Footer", res.text)
+
+        # Legitimate Markdown table lines (2-line pairs) and distant identical blocks (> max_gap) stay intact
+        legit = (
+            "| Well | Rate |\n| --- | --- |\n| W-1 | 100 |\n| W-1 | 100 |\n"
+            "Section 1\nItem X\nItem Y\nItem Z\n"
+            "Detail 1\nDetail 2\nDetail 3\nDetail 4\nDetail 5\n"
+            "Section 2\nItem X\nItem Y\nItem Z"
+        )
+        svc2, _ = _service(reply=legit)
+        res2 = svc2.extract_text(_png())
+        self.assertEqual(res2.text.count("| W-1 | 100 |"), 2)
+        self.assertEqual(res2.text.count("Item X"), 2)
+
+    def test_tiled_pdf_renders_once_per_page_for_offline_ocr(self):
+        import tempfile, os, pymupdf
+        from markitdown_ocr._pdf_converter_with_ocr import PdfConverterWithOCR
+        from markitdown_ocr._ocr_service import OCRResult
+        from markitdown import StreamInfo
+
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "tiled_slide.pdf")
+            doc = pymupdf.open()
+            page = doc.new_page(width=800, height=600)
+            page.insert_text((40, 40), "1")
+            tile = io.BytesIO()
+            Image.new("RGB", (60, 500), (10, 60, 160)).save(tile, format="PNG")
+            tile_bytes = tile.getvalue()
+            for k in range(15):
+                x0 = k * 50
+                page.insert_image(pymupdf.Rect(x0, 0, x0 + 50, 580), stream=tile_bytes)
+            doc.save(p)
+            doc.close()
+
+            svc = MagicMock()
+            svc.extract_text.return_value = OCRResult(text="SLIDE TEXT", backend_used="rapidocr")
+            with open(p, "rb") as f:
+                md = PdfConverterWithOCR(ocr_service=svc).convert(f, StreamInfo(extension=".pdf")).markdown
+            self.assertIn("SLIDE TEXT", md)
+            self.assertEqual(svc.extract_text.call_count, 1)
+
 
 class TestGuiHelpers(unittest.TestCase):
     def test_find_cause_walks_chain_and_attempts(self):

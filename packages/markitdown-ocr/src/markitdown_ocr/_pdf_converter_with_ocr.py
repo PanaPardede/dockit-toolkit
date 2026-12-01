@@ -29,6 +29,43 @@ except ImportError:
     _dependency_exc_info = sys.exc_info()
 
 
+def _raw_page_images(page: Any) -> list[Any]:
+    """Return raw pdfplumber image descriptors on `page` without decoding/rendering them."""
+    if hasattr(page, "images") and page.images:
+        return list(page.images)
+    if hasattr(page, "objects"):
+        if "image" in page.objects and page.objects["image"]:
+            return list(page.objects["image"])
+        for obj_type, objs in page.objects.items():
+            if ("image" in obj_type.lower() or "xobject" in obj_type.lower()) and objs:
+                return list(objs)
+    return []
+
+
+def _bbox_is_skippable(img_dict: dict) -> bool:
+    """Fast O(1) geometry check matching should_skip_image() at 150 DPI before rendering."""
+    x0, y0 = img_dict.get("x0", 0), img_dict.get("top", 0)
+    x1, y1 = img_dict.get("x1", 0), img_dict.get("bottom", 0)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    w_px = (x1 - x0) * (150.0 / 72.0)
+    h_px = (y1 - y0) * (150.0 / 72.0)
+    if w_px < 80 or h_px < 80:
+        return True
+    return max(w_px / h_px, h_px / w_px) > 15.0
+
+
+def _ocr_rendered_page(page: Any, ocr_service: Any) -> str:
+    """Render a pdfplumber `page` at 200 DPI and run `ocr_service`, returning a formatted OCR block or ''."""
+    # Render at 200 DPI: clearly better OCR than 150 on small print, ~15% slower
+    page_img = page.to_image(resolution=200)
+    img_stream = io.BytesIO()
+    page_img.original.save(img_stream, format="PNG")
+    img_stream.seek(0)
+    ocr_text = ocr_service.extract_text(img_stream).text.strip()
+    return f"*[Image OCR]\n{ocr_text}\n[End OCR]*" if ocr_text else ""
+
+
 def _extract_images_from_page(page: Any) -> list[dict]:
     """
     Extract images from a PDF page by rendering page regions.
@@ -39,29 +76,12 @@ def _extract_images_from_page(page: Any) -> list[dict]:
     images_info = []
 
     try:
-        # Try multiple methods to detect images
-        images = []
-
-        # Method 1: Use page.images (standard approach)
-        if hasattr(page, "images") and page.images:
-            images = page.images
-
-        # Method 2: If no images found, try underlying PDF objects
-        if not images and hasattr(page, "objects") and "image" in page.objects:
-            images = page.objects.get("image", [])
-
-        # Method 3: Try filtering all objects for image types
-        if not images and hasattr(page, "objects"):
-            all_objs = page.objects
-            for obj_type in all_objs.keys():
-                if "image" in obj_type.lower() or "xobject" in obj_type.lower():
-                    potential_imgs = all_objs.get(obj_type, [])
-                    if potential_imgs:
-                        images = potential_imgs
-                        break
+        images = _raw_page_images(page)
 
         for i, img_dict in enumerate(images):
             try:
+                if _bbox_is_skippable(img_dict):
+                    continue
                 # Try to get the actual image stream from the PDF
                 img_stream = None
                 y_pos = 0
@@ -203,6 +223,14 @@ class PdfConverterWithOCR(DocumentConverter):
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
+                        raw_imgs = _raw_page_images(page)
+                        # Tiled slides/exports (e.g. PPTX themes split into 10+ background strips)
+                        # are orders of magnitude faster and cleaner via one full-page render.
+                        if len(raw_imgs) > 8 and len((page.extract_text() or "").strip()) < 100:
+                            ocr_block = _ocr_rendered_page(page, ocr_service)
+                            if ocr_block:
+                                markdown_content.append(ocr_block)
+                            continue
                         images_on_page = self._extract_page_images(page)
 
                         if images_on_page:
@@ -380,23 +408,10 @@ class PdfConverterWithOCR(DocumentConverter):
                 for page_num, page in enumerate(pdf.pages, 1):
                     try:
                         markdown_parts.append(f"\n## Page {page_num}\n")
-
-                        # Render at 200 DPI: clearly better OCR than 150 on small print, ~15% slower
-                        page_img = page.to_image(resolution=200)
-                        img_stream = io.BytesIO()
-                        page_img.original.save(img_stream, format="PNG")
-                        img_stream.seek(0)
-
-                        # Run OCR
-                        ocr_result = ocr_service.extract_text(img_stream)
-
-                        if ocr_result.text.strip():
-                            text = ocr_result.text.strip()
-                            markdown_parts.append(f"*[Image OCR]\n{text}\n[End OCR]*")
-                        else:
-                            markdown_parts.append(
-                                "*[No text could be extracted from this page]*"
-                            )
+                        markdown_parts.append(
+                            _ocr_rendered_page(page, ocr_service)
+                            or "*[No text could be extracted from this page]*"
+                        )
 
                     except OCRFatalError:
                         raise

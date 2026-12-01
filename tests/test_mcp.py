@@ -44,3 +44,31 @@ def test_convert_document_accepts_local_ocr():
     with patch("dockit_cli.convert_one", side_effect=RuntimeError("Local server at http://localhost:11434/v1 is not reachable")):
         with pytest.raises(dockit_mcp._ToolError, match="not reachable"):
             dockit_mcp.convert_document(str(TEXT_PDF), ocr="local")
+
+
+def test_search_converted_multi_term_and_stem_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(dockit_mcp, "OUT_DIR", tmp_path)
+    md = tmp_path / "report.md"
+    md.write_text(
+        "\n".join([
+            "General waterflood overview and oil properties.",
+            "Peak plateau oil rate for Well PN-16 is 4,820 BOPD.",
+            "Incremental recovery factor from waterflooding reached 18.7%.",
+        ]),
+        encoding="utf-8",
+    )
+    # Exact substring stays supported
+    exact = dockit_mcp.search_converted(str(md), "4,820 BOPD")
+    assert "1 match(es)" in exact and "2:" in exact
+
+    # Out-of-order multi-term query should rank the best matching line first
+    multi = dockit_mcp.search_converted(str(md), "oil rate plateau", max_hits=2)
+    assert not multi.startswith("0 match")
+    assert multi.splitlines()[1].startswith("2:")
+
+    # Simple inflection ("factors" -> "factor") should still match line 3
+    stemmed = dockit_mcp.search_converted(str(md), "recovery factors")
+    assert "3:" in stemmed and "18.7%" in stemmed
+
+    # Unrelated query still returns 0 match(es)
+    assert dockit_mcp.search_converted(str(md), "zzzznonexistent") == "0 match(es)"

@@ -135,6 +135,76 @@ class OCRResult:
     error: str | None = None
 
 
+def _collapse_repeated_blocks(lines: list[str], min_block: int = 3, max_gap: int = 4) -> list[str]:
+    """Drop repeated consecutive/near-consecutive blocks of >= `min_block` non-empty lines."""
+    ne = [(idx, line.strip()) for idx, line in enumerate(lines) if line.strip()]
+    if len(ne) < min_block * 2:
+        return lines
+
+    kept_ne: list[str] = []
+    drop_indices: set[int] = set()
+    i = 0
+    while i < len(ne):
+        s = ne[i][1]
+        matched_len = 0
+        max_k = min(len(kept_ne), len(ne) - i)
+        if max_k >= min_block and s in kept_ne[-(max_k + max_gap):]:
+            for k in range(max_k, min_block - 1, -1):
+                candidate = [ne[i + offset][1] for offset in range(k)]
+                earliest = max(0, len(kept_ne) - k - max_gap)
+                for j in range(len(kept_ne) - k, earliest - 1, -1):
+                    if kept_ne[j] == s and kept_ne[j : j + k] == candidate:
+                        matched_len = k
+                        break
+                if matched_len:
+                    break
+        if matched_len:
+            drop_indices.update(range(ne[i][0], ne[i + matched_len - 1][0] + 1))
+            i += matched_len
+        else:
+            kept_ne.append(s)
+            i += 1
+
+    if not drop_indices:
+        return lines
+
+    cleaned: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx in drop_indices:
+            continue
+        if not line.strip() and cleaned and not cleaned[-1].strip():
+            continue
+        cleaned.append(line)
+    return cleaned
+
+
+def _dedupe_repeated_lines(text: str) -> str:
+    """Collapse runaway VLM line and block repetition loops without losing normal prose or tables."""
+    out: list[str] = []
+    seen_long: set[str] = set()
+    prev = None
+    run = 0
+    for line in text.splitlines():
+        s = line.strip()
+        if s == "[UNREADABLE]":
+            if prev == s:
+                continue
+            run = 1
+        elif s and s == prev:
+            run += 1
+            if run > 2:
+                continue
+        else:
+            run = 1
+            if len(s) > 40:
+                if s in seen_long:
+                    continue
+                seen_long.add(s)
+        prev = s
+        out.append(line)
+    return "\n".join(_collapse_repeated_blocks(out)).strip()
+
+
 class LLMVisionOCRService:
     """OCR service using LLM vision models (OpenAI-compatible)."""
 
@@ -315,7 +385,7 @@ class LLMVisionOCRService:
                 )
 
             return OCRResult(
-                text=text,
+                text=_dedupe_repeated_lines(text),
                 backend_used="llm_vision",
             )
         except OCRFatalError:
