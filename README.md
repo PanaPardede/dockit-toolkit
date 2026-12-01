@@ -26,7 +26,7 @@ Scanned PDFs and images have no text layer, so plain extraction returns nothing.
 
 - **Offline OCR** (`offline`, default): runs [RapidOCR](https://github.com/RapidAI/RapidOCR) on CPU. Free, needs no API key and no internet, and only runs on images and PDF pages without text so native PDFs keep their tables. Best for printed text.
 - **AI Vision / Local VLM** (`local` or cloud): reads handwriting, charts, diagrams, and complex visual tables.
-  - **Local (zero cloud uploads):** **Ollama** (`qwen3-vl:2b-instruct`, auto-started on demand when targeting `localhost:11434`), **llama.cpp** (`PaddleOCR-VL-1.6` via `llama-server`), or **LM Studio**. Includes a **Test Connection** check in Settings.
+  - **Local (zero cloud uploads):** **Ollama** (`qwen3-vl:2b-instruct`, auto-started on demand), **llama.cpp** (`PaddleOCR-VL-1.6` via `llama-server`, also auto-started if installed + cached), or **LM Studio**. Includes a **Test Connection** check in Settings.
   - **Cloud providers:** **Google Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **Mistral**, or any OpenAI-compatible **Base URL**. API keys are stored in Windows Credential Manager.
 - **Off** (`off`): extract existing text layers only.
 

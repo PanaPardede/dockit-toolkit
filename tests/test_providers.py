@@ -11,6 +11,7 @@ from markitdown_gui import (
     check_vlm_endpoint,
     create_markitdown_instance,
     ensure_local_ollama_running,
+    ensure_local_vlm_running,
     ocr_mode,
     provider_of,
 )
@@ -102,7 +103,7 @@ def test_check_vlm_endpoint_statuses():
 
 
 def test_ensure_local_ollama_running():
-    assert not ensure_local_ollama_running("http://localhost:8080/v1")
+    assert not ensure_local_vlm_running("http://localhost:1234/v1")
     assert not ensure_local_ollama_running("https://api.openai.com/v1")
 
     with patch("urllib.request.urlopen", return_value=MagicMock()), patch("subprocess.Popen") as popen:
@@ -124,3 +125,18 @@ def test_ensure_local_ollama_running():
     ):
         assert ensure_local_ollama_running("http://127.0.0.1:11434/v1", timeout=2.0)
         assert popen.call_args[0][0] == ["ollama.exe", "serve"]
+
+    calls_llama = {"n": 0}
+    def _flaky_llama(*_a, **_kw):
+        calls_llama["n"] += 1
+        if calls_llama["n"] == 1:
+            raise OSError("down")
+        return MagicMock()
+
+    with (
+        patch("urllib.request.urlopen", side_effect=_flaky_llama),
+        patch("markitdown_gui._find_llama_server_cmd", return_value=["llama-server.exe", "--port", "8080"]),
+        patch("subprocess.Popen") as popen,
+    ):
+        assert ensure_local_vlm_running("http://localhost:8080/v1", model="PaddleOCR-VL-1.6", timeout=2.0)
+        assert popen.call_args[0][0] == ["llama-server.exe", "--port", "8080"]

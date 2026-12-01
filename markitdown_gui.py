@@ -117,8 +117,31 @@ AI_VISION_PROMPT = (
 )
 
 
-def ensure_local_ollama_running(base_url: str, timeout: float = 15.0) -> bool:
-    """Start `ollama serve` in the background if `base_url` targets local Ollama (:11434) and isn't up yet."""
+def _find_llama_server_cmd(port: int, model: str) -> list[str] | None:
+    """Locate `llama-server` and cached PaddleOCR-VL-1.6 GGUF files if installed."""
+    import glob
+    import shutil
+
+    exe = shutil.which("llama-server")
+    if not exe and os.name == "nt":
+        matches = glob.glob(
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages", "ggml.llamacpp*", "llama-server.exe")
+        )
+        exe = matches[0] if matches else None
+    if not exe or not os.path.isfile(exe):
+        return None
+
+    cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "llamacpp", "PaddleOCR-VL-1.6")
+    gguf = os.path.join(cache_dir, "PaddleOCR-VL-1.6-GGUF.gguf")
+    mmproj = os.path.join(cache_dir, "PaddleOCR-VL-1.6-GGUF-mmproj.gguf")
+    if not (os.path.isfile(gguf) and os.path.isfile(mmproj)):
+        return None
+    alias = (model or "").strip() or "PaddleOCR-VL-1.6"
+    return [exe, "-m", gguf, "--mmproj", mmproj, "--port", str(port), "--gpu-layers", "999", "-c", "4096", "--alias", alias]
+
+
+def ensure_local_vlm_running(base_url: str, model: str = "", timeout: float | None = None) -> bool:
+    """Auto-start local Ollama (:11434) or llama-server (:8080) if `base_url` targets localhost and isn't up yet."""
     import shutil
     import subprocess
     import time
@@ -126,41 +149,57 @@ def ensure_local_ollama_running(base_url: str, timeout: float = 15.0) -> bool:
     import urllib.request
 
     parsed = urllib.parse.urlparse((base_url or "").strip())
-    if (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1"} or parsed.port != 11434:
+    if (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1"} or parsed.port not in {11434, 8080}:
         return False
-    tags_url = f"{parsed.scheme or 'http'}://{parsed.netloc}/api/tags"
+
+    scheme = parsed.scheme or "http"
+    # Probe 127.0.0.1 directly to avoid Windows IPv6 localhost resolution delays.
+    probe_host = "127.0.0.1" if (parsed.hostname or "").lower() == "localhost" else parsed.hostname
+    probe_path = "/api/tags" if parsed.port == 11434 else "/health"
+    probe_url = f"{scheme}://{probe_host}:{parsed.port}{probe_path}"
     try:
-        with urllib.request.urlopen(tags_url, timeout=1.0):
+        with urllib.request.urlopen(probe_url, timeout=1.0):
             return True
     except Exception:
         pass
 
-    exe = shutil.which("ollama") or os.path.join(
-        os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
-    )
-    if not exe or not os.path.isfile(exe):
+    if parsed.port == 11434:
+        exe = shutil.which("ollama") or os.path.join(
+            os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
+        )
+        cmd = [exe, "serve"] if exe and os.path.isfile(exe) else None
+        wait_limit = 15.0 if timeout is None else timeout
+    else:
+        cmd = _find_llama_server_cmd(parsed.port, model)
+        wait_limit = 25.0 if timeout is None else timeout
+
+    if not cmd:
         return False
 
     kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "nt":
-        # Detach from parent console/job so Ollama stays alive after CLI/GUI returns.
+        # Detach from parent console/job so the local server stays alive after CLI/GUI returns.
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0)
         )
     try:
-        subprocess.Popen([exe, "serve"], **kwargs)
+        subprocess.Popen(cmd, **kwargs)
     except Exception:
         return False
 
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + wait_limit
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(tags_url, timeout=1.0):
+            with urllib.request.urlopen(probe_url, timeout=1.0):
                 return True
         except Exception:
             time.sleep(0.4)
     return False
+
+
+# Keep backward-compatible alias for callers/tests referencing the Ollama helper name.
+ensure_local_ollama_running = ensure_local_vlm_running
 
 
 def check_vlm_endpoint(base_url: str, model: str = "", api_key: str = "", timeout: float = 5.0) -> tuple[bool, str]:
@@ -603,9 +642,9 @@ class SettingsDialog(tk.Toplevel):
         self._ent_url.delete(0, "end")
         self._ent_url.insert(0, saved if keep_saved else info["url"])
         self._lbl_url_hint.config(text={
-            "ollama": "Ollama must be running. It does not need an API key.",
+            "ollama": "DocKit starts Ollama automatically when needed. No API key needed.",
             "lmstudio": "Start the local server in LM Studio first. It does not need an API key.",
-            "llama_cpp": "Start llama-server (with PaddleOCR-VL GGUF + mmproj) first. No API key needed.",
+            "llama_cpp": "DocKit starts llama-server automatically if PaddleOCR-VL-1.6 is installed. No API key needed.",
             "custom": "The address of any service that follows the OpenAI chat API.",
         }.get(key, ""))
         self._lbl_test.config(text="")
@@ -619,10 +658,10 @@ class SettingsDialog(tk.Toplevel):
         model = self._var_model.get().strip()
         key = self._ent.get().strip()
         self._btn_test.state(["disabled"])
-        self._lbl_test.config(text="Testing connection...", fg=C_SUBTEXT)
+        self._lbl_test.config(text="Starting local server & testing..." if (":11434" in url or ":8080" in url) else "Testing connection...", fg=C_SUBTEXT)
 
         def worker():
-            ensure_local_ollama_running(url)
+            ensure_local_vlm_running(url, model=model)
             ok, msg = check_vlm_endpoint(url, model=model, api_key=key)
             def done():
                 if not self.winfo_exists():
@@ -698,7 +737,7 @@ def create_markitdown_instance(settings=None, cancel_event=None, on_progress=Non
         # Cap image pixel area on local 6 GB GPUs so high-res scans do not OOM.
         max_pixels = None
         if not prov_info["needs_key"]:
-            ensure_local_ollama_running(base_url)
+            ensure_local_vlm_running(base_url, model=model_name)
             max_pixels = 2_048_000 if "paddleocr-vl" in model_name.lower() else 1_300_000
         try:
             from openai import OpenAI

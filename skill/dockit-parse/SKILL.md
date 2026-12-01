@@ -34,6 +34,6 @@ Say that DocKit is not available in this session and ask the user to enable the 
 
 ## Limits
 
-- Offline OCR can misread handwriting, poor scans, charts and diagrams. Use `ocr="local"` for visual/diagram parsing (auto-starts local Ollama when configured), or verify numbers against the original.
+- Offline OCR can misread handwriting, poor scans, charts and diagrams. Use `ocr="local"` for visual/diagram parsing (auto-starts local Ollama or llama-server when configured), or verify numbers against the original.
 - `warning: no text found` means there is no text layer and OCR found nothing. Say so.
 - Never send files to a cloud AI Vision API for this without explicit user permission; `ocr="local"` stays 100% on the user's machine.
