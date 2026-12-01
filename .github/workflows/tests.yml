@@ -21,3 +21,5 @@ jobs:
         run: python -m pytest tests/ -q
       - name: OCR plugin tests
         run: python -m pytest packages/markitdown-ocr/tests/ -q
+      - name: Core plugin exiftool tests
+        run: python -m pytest packages/markitdown/tests/test_module_misc.py -k exiftool -q

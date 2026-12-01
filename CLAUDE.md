@@ -11,7 +11,7 @@
 
 1. **Tab 1: Convert to Text (`MarkItDownTab`)**
    - Extracts plain text & Markdown from various document formats (PDF, DOCX, XLSX, PPTX, HTML, Images).
-   - Optional AI Vision OCR (Gemini, OpenAI, or any OpenAI-compatible Base URL) for scanned documents and diagrams.
+   - Optional local VLM (Ollama, `llama-server`, LM Studio) or cloud AI Vision OCR (Gemini, OpenAI, or any OpenAI-compatible Base URL) for scanned documents and diagrams.
 2. **Tab 2: PowerPoint to PDF (`PptToPdfTab`)**
    - Batch converts PowerPoint files (`.pptx`, `.ppt`, `.pptm`, `.pps`, etc.) to PDF using Microsoft PowerPoint COM automation (`PowerPoint.Application`).
    - Integrated optional PDF compression post-conversion.
@@ -36,6 +36,7 @@ dockit-toolkit/
 ├── pdf_optimizer.py           # Pure-logic PDF compression engine (zero GUI imports, ~800 lines)
 ├── dockit_cli.py              # CLI converter (--ocr offline|local|off) printing heading outlines
 ├── dockit_mcp.py              # Local MCP stdio server exposing convert/search/read tools
+├── pyproject.toml             # PEP 621 package metadata & dockit-cli / dockit-mcp entry points
 ├── settings.json              # User config, git-ignored (API key lives in Windows Credential Manager)
 ├── DocKit.spec                # PyInstaller build specification
 ├── requirements.txt           # Runtime deps (requirements-dev.txt adds pytest, psutil, PyInstaller)
@@ -53,6 +54,8 @@ dockit-toolkit/
 │   ├── test_cli.py            # CLI flags, local VLM settings resolution
 │   ├── test_mcp.py            # MCP schema, search/read sandboxing, error propagation
 │   ├── test_providers.py      # Provider list, endpoint checks, Ollama auto-start
+│   ├── test_empirical_challenger_m1.py  # Queue unpacking, cancellation tokens, atomic Path.replace()
+│   ├── test_empirical_challenger_m2.py  # 5-tab settings persistence, atomic settings.json, UI copy audit
 │   └── stress/                # Stress tests; fixtures are generated, not in git
 └── dist/
     └── DocKit.exe             # Built executable (git-ignored)
@@ -65,7 +68,8 @@ dockit-toolkit/
 Run these from PowerShell in the repository root:
 
 ```powershell
-# 1. Run the GUI in development mode
+# 1. Run the GUI in development mode (or install editable entry points: dockit-cli, dockit-mcp)
+python -m pip install --no-deps --no-build-isolation -e .
 python markitdown_gui.py
 
 # 2. Run unit & integration tests (all must pass)
@@ -74,8 +78,9 @@ python -m pytest tests/ -q
 # 3. Stress tests (generate fixtures first: python tests/stress/generate_stress_data.py)
 python -m pytest tests/stress/ -v
 
-# 4. Run OCR extension tests
+# 4. Run OCR extension & Windows ExifTool tests
 python -m pytest packages/markitdown-ocr/tests/ -q
+python -m pytest packages/markitdown/tests/test_module_misc.py -k exiftool -q
 
 # 5. Build standalone executable (.exe)
 python -m PyInstaller DocKit.spec --noconfirm
