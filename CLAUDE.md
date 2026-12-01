@@ -31,20 +31,28 @@
 ## 2. Directory & Codebase Architecture
 
 ```text
-dockit/
-├── markitdown_gui.py          # Application entry point & 5 GUI tabs (~3,100 lines)
+dockit-toolkit/
+├── markitdown_gui.py          # Application entry point, 5 GUI tabs, providers, Ollama auto-start
 ├── pdf_optimizer.py           # Pure-logic PDF compression engine (zero GUI imports, ~800 lines)
+├── dockit_cli.py              # CLI converter (--ocr offline|local|off) printing heading outlines
+├── dockit_mcp.py              # Local MCP stdio server exposing convert/search/read tools
 ├── settings.json              # User config, git-ignored (API key lives in Windows Credential Manager)
 ├── DocKit.spec                # PyInstaller build specification
 ├── requirements.txt           # Runtime deps (requirements-dev.txt adds pytest, psutil, PyInstaller)
+├── skill/dockit-parse/        # Agent skill (SKILL.md) instructing Claude/agents to parse locally first
+├── benchmarks/                # Reproducible token-savings benchmark (run_token_study.py, results*.json)
+├── docs/                      # Research report (TOKEN_SAVINGS_RESEARCH.md) and UI screenshots
 ├── packages/
 │   ├── markitdown/            # Core document-to-markdown library (modified copy of microsoft/markitdown)
-│   └── markitdown-ocr/        # AI Vision OCR plugin (OCRFatalError stops a conversion; transient errors leave a visible marker)
+│   └── markitdown-ocr/        # RapidOCR + AI Vision / local VLM plugin (OCRFatalError stops a conversion)
 ├── tests/
 │   ├── conftest.py            # Isolates tests from the real settings.json and keyring
 │   ├── test_pdf_optimizer.py  # Unit tests for the compression engine
 │   ├── test_gui_integration.py# Integration tests for GUI tabs, workers & COM mocks
-│   ├── test_ai_vision.py      # AI Vision error handling, cancel, progress
+│   ├── test_ai_vision.py      # AI Vision & local VLM error handling, cancel, progress
+│   ├── test_cli.py            # CLI flags, local VLM settings resolution
+│   ├── test_mcp.py            # MCP schema, search/read sandboxing, error propagation
+│   ├── test_providers.py      # Provider list, endpoint checks, Ollama auto-start
 │   └── stress/                # Stress tests; fixtures are generated, not in git
 └── dist/
     └── DocKit.exe             # Built executable (git-ignored)

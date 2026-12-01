@@ -1,0 +1,3 @@
+# Extra dependencies used by benchmarks/run_token_study.py
+tiktoken>=0.7
+jiwer>=3.0

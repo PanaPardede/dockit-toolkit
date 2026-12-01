@@ -1,31 +1,34 @@
 # DocKit
 
-An offline document toolkit for Windows. Convert documents to text (scans included), turn Office files into PDFs, merge PDFs and make them smaller, all in one desktop app. Your files stay on your computer unless you turn on AI Vision.
+[![tests](https://github.com/PanaPardede/dockit-toolkit/actions/workflows/tests.yml/badge.svg)](https://github.com/PanaPardede/dockit-toolkit/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+An offline document toolkit for Windows and AI agents. Convert PDFs, Office files, scans, and diagrams to Markdown locally, turn PowerPoint and Word files into PDFs, and merge or compress PDFs in one desktop app, CLI, and MCP server.
 
 ![Convert to Text](docs/convert.png)
 
 ## What it does
 
-| Tab | What it does | Needs |
+| Interface / Tab | What it does | Needs |
 |---|---|---|
-| **Convert to Text** | PDF, Word, Excel, PowerPoint, HTML, images and more to Markdown or plain text. Copy the result or save it as `.md` / `.txt`. | Nothing extra |
-| **PowerPoint to PDF** | Batch-convert `.pptx`, `.ppt`, `.pps` and similar files to PDF. | Microsoft PowerPoint |
-| **Word to PDF** | Batch-convert `.docx`, `.doc`, `.rtf`, `.odt` to PDF. | Microsoft Word |
+| **Convert to Text** | Convert PDF, Word, Excel, PowerPoint, HTML, and images to Markdown or plain text. Copy or save as `.md` / `.txt`. | Nothing extra |
+| **PowerPoint to PDF** | Batch-convert `.pptx`, `.ppt`, `.pptm`, and `.pps` files to PDF. | Microsoft PowerPoint |
+| **Word to PDF** | Batch-convert `.docx`, `.doc`, `.rtf`, and `.odt` files to PDF. | Microsoft Word |
 | **Merge PDF** | Combine PDFs in the order you choose. | Nothing extra |
-| **Compress PDF** | Shrink a PDF with one of three presets. Text stays sharp because it is never turned into images. If compression would save less than 3% (and under 500 KB), the original is kept. | Nothing extra |
+| **Compress PDF** | Shrink a PDF with three presets while keeping text as crisp vectors. Keeps the original if savings are under 3% and under 500 KB. | Nothing extra |
+| **CLI & MCP (`dockit-parse`)** | Convert files locally and return a short heading outline so AI agents read only the lines they need. | Python 3.10+ |
 
-PowerPoint to PDF, Word to PDF and Merge PDF can also compress their output.
+PowerPoint to PDF, Word to PDF, and Merge PDF can also compress their output.
 
-### Scans and photos of documents (OCR)
+### Scans, diagrams, and OCR
 
-Scanned PDFs and pictures of documents have no text layer, so normal conversion finds nothing. Pick how DocKit reads them in **Settings**:
+Scanned PDFs and images have no text layer, so plain extraction returns nothing. Choose how DocKit reads them in **Settings** (or via `--ocr` / MCP):
 
-- **Offline OCR** (default): runs [RapidOCR](https://github.com/RapidAI/RapidOCR) on your computer. It is free, needs no API key and no internet, and takes about 3 seconds per page on a laptop CPU. It is used only for image files and for PDF pages without text, so normal PDFs keep their tables. Best with printed text in English and other languages written in the Latin alphabet.
-- **AI Vision**: sends those pages and images to a vision model, which writes out the text and also describes charts and diagrams. Better with handwriting and complex layouts.
-  - Pick a provider from the list: **Google Gemini** (has a free tier), **OpenAI**, **OpenRouter**, **Groq**, **Mistral**, **Ollama** or **LM Studio** (both run on your computer, so nothing leaves it), or **Other** for any service that follows the OpenAI chat API. The model box takes any model name.
-  - The API key is stored in Windows Credential Manager, not in a plain file.
-  - If the key is rejected or your quota runs out, DocKit tells you and offers to convert without AI.
-- **Off**: only extract text that is already in the file.
+- **Offline OCR** (`offline`, default): runs [RapidOCR](https://github.com/RapidAI/RapidOCR) on CPU. Free, needs no API key and no internet, and only runs on images and PDF pages without text so native PDFs keep their tables. Best for printed text.
+- **AI Vision / Local VLM** (`local` or cloud): reads handwriting, charts, diagrams, and complex visual tables.
+  - **Local (zero cloud uploads):** **Ollama** (`qwen3-vl:2b-instruct`, auto-started on demand when targeting `localhost:11434`), **llama.cpp** (`PaddleOCR-VL-1.6` via `llama-server`), or **LM Studio**. Includes a **Test Connection** check in Settings.
+  - **Cloud providers:** **Google Gemini**, **OpenAI**, **OpenRouter**, **Groq**, **Mistral**, or any OpenAI-compatible **Base URL**. API keys are stored in Windows Credential Manager.
+- **Off** (`off`): extract existing text layers only.
 
 ![Settings](docs/settings.png)
 
@@ -33,45 +36,69 @@ Scanned PDFs and pictures of documents have no text layer, so normal conversion 
 
 ### Option 1: download the app
 
-Download `DocKit.exe` from the [Releases](../../releases) page and run it. You do not need to install anything else.
+Download `DocKit.exe` (and optionally `dockit-parse.zip` for Claude skills) from the [Releases](https://github.com/PanaPardede/dockit-toolkit/releases) page.
 
 ### Option 2: run from source
 
 Requires Windows 10 or 11 and Python 3.10 or newer.
 
 ```powershell
-git clone <this repository>
-cd dockit
+git clone https://github.com/PanaPardede/dockit-toolkit.git
+cd dockit-toolkit
 python -m pip install -r requirements.txt
 python markitdown_gui.py
 ```
 
-`DocKit.bat` starts the app without a console window.
+`DocKit.bat` launches the app without a console window.
 
-## Command line
+## Command line and MCP (Claude / Antigravity)
+
+### CLI
 
 ```powershell
-python dockit_cli.py report.pdf scan.pdf --out converted
+python dockit_cli.py report.pdf scan.pdf --ocr offline
+python dockit_cli.py chart.png --ocr local
 ```
 
-Converts each file to `<name>.md` (offline OCR for scans) and prints a short summary with an outline instead of the whole text. Handy for scripts and for AI assistants that should read only part of a large document.
+Saves `<name>.md` in `%TEMP%\dockit-parse` (or `--out <dir>`) and prints a short summary with line numbers for headings.
 
-### Use it from Claude Desktop (MCP)
+### MCP server
 
-`dockit_mcp.py` is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude three tools: `convert_document`, `read_converted` and `search_converted`, so Claude converts a file on your computer (offline OCR for scans) and reads only the parts it needs. Add this to `claude_desktop_config.json` (Settings > Developer > Edit Config), using your own paths, then restart Claude Desktop:
+`dockit_mcp.py` exposes three local [MCP](https://modelcontextprotocol.io) tools:
+
+- `convert_document(path, ocr="offline" | "local" | "off")` — converts on disk and returns a token estimate, saved path, and heading outline.
+- `read_converted(file, start_line, max_lines)` — reads a bounded line range from converted files in `%TEMP%\dockit-parse`.
+- `search_converted(file, query)` — finds matching lines without loading the full document.
+
+Add this to `claude_desktop_config.json` (Settings > Developer > Edit Config) with your own paths, then restart Claude Desktop:
 
 ```json
 {
   "mcpServers": {
     "dockit": {
       "command": "C:/Path/To/python.exe",
-      "args": ["C:/Path/To/dockit/dockit_mcp.py"]
+      "args": ["C:/Path/To/dockit-toolkit/dockit_mcp.py"]
     }
   }
 }
 ```
 
-Converted files are saved in `%TEMP%\dockit-parse`, and only those files can be read back. Large scans take a few seconds per page, so a very long scan can hit the client's time limit.
+The companion skill at [skill/dockit-parse/SKILL.md](skill/dockit-parse/SKILL.md) instructs Claude Code, Claude Desktop, and Antigravity to convert documents first instead of loading raw binaries or page images.
+
+## Token-savings research
+
+We evaluated DocKit across six document types (`n=3` seeded trials each, measured with `tiktoken cl100k_base` and `jiwer` WER) comparing naive vision/XML ingestion, direct Python extraction (`pymupdf`, `python-docx`, `python-pptx`, `openpyxl`), Full Markdown, and selective MCP retrieval.
+
+- **Oracle MCP selective retrieval** cut tokens by **99.79%** vs. naive baselines (`407,735 -> 838` tokens) and **95.43%** vs. realistic direct extraction (`18,344 -> 838` tokens), with **18/18** target recovery.
+- **Vision-gated files (scanned PDFs and diagrams)** saved **93.2%–93.8%** even when reading Full Markdown (`0.000` WER with `qwen3-vl:2b-instruct` on clean tables).
+- **Known limits:** Full Markdown adds overhead on native-text Office files unless paired with selective reads, and lexical `search_converted` falls back to full reads when queries use non-matching synonyms.
+
+Read the full paper in [docs/TOKEN_SAVINGS_RESEARCH.md](docs/TOKEN_SAVINGS_RESEARCH.md) and reproduce the study:
+
+```powershell
+python -m pip install -r benchmarks/requirements.txt
+python benchmarks/run_token_study.py
+```
 
 ## Build the .exe
 
@@ -80,16 +107,16 @@ python -m pip install -r requirements-dev.txt
 python -m PyInstaller DocKit.spec --noconfirm
 ```
 
-The app is written to `dist\DocKit.exe`. Run `create_shortcuts.bat` to add DocKit to the Start Menu (so Windows Search finds it) and the Desktop.
+Outputs `dist\DocKit.exe`. Run `create_shortcuts.bat` to add Start Menu and Desktop shortcuts.
 
 ## Tests
 
 ```powershell
-python -m pytest tests/ -q                            # app tests
+python -m pytest tests/ -q                            # app, CLI, MCP, and provider tests
 python -m pytest packages/markitdown-ocr/tests/ -q    # OCR plugin tests
 ```
 
-The large stress fixtures (about 105 MB) are not in the repository, so the tests that need them are skipped. To run those tests too, generate the fixtures first:
+Stress fixtures (~105 MB) are generated on demand:
 
 ```powershell
 python tests/stress/generate_stress_data.py
@@ -99,22 +126,27 @@ python -m pytest tests/stress/ -v
 ## Project layout
 
 ```text
-markitdown_gui.py        The app: all five tabs (Tkinter)
-pdf_optimizer.py         PDF compression engine, no GUI code, usable on its own
-packages/markitdown      Document-to-Markdown library (modified, see below)
-packages/markitdown-ocr  AI Vision OCR plugin (modified, see below)
-tests/                   Unit, integration and stress tests
-DocKit.spec              PyInstaller build file
+markitdown_gui.py        Desktop app (5 Tkinter tabs + Settings + Ollama auto-start)
+pdf_optimizer.py         Standalone PDF compression engine (zero GUI imports)
+dockit_cli.py            CLI converter printing token estimates and heading outlines
+dockit_mcp.py            Local MCP stdio server (convert, search, line-range read)
+skill/dockit-parse/      Uploadable Claude/agent skill pointing to MCP and CLI
+benchmarks/              Reproducible token-savings benchmark and JSON results (v1, v2)
+docs/                    Research paper (TOKEN_SAVINGS_RESEARCH.md) and UI screenshots
+packages/markitdown      Document-to-Markdown library (modified fork)
+packages/markitdown-ocr  RapidOCR + AI Vision OCR plugin (modified fork)
+tests/                   Unit, integration, CLI, MCP, provider, and stress tests
+DocKit.spec              PyInstaller build configuration
 ```
 
 ## Privacy
 
-- Conversion, offline OCR, PDF merging and compression run entirely on your computer.
-- With AI Vision on, page images and embedded images are sent to the provider you chose. With a local Base URL (Ollama, LM Studio), they stay on your machine.
+- File conversion, RapidOCR, PDF merging, and PDF compression stay on your machine.
+- With AI Vision enabled against Ollama, `llama-server`, or LM Studio, images stay local. Cloud providers only receive images when explicitly selected.
 - Logs are written to `%LOCALAPPDATA%\MarkItDown\logs`.
 
 ## Credits and license
 
 DocKit is released under the [MIT License](LICENSE).
 
-`packages/markitdown` and `packages/markitdown-ocr` are modified copies of [microsoft/markitdown](https://github.com/microsoft/markitdown) (MIT, Copyright (c) Microsoft Corporation). The changes cover AI Vision error handling, cancellation, progress reporting, image compression and an offline RapidOCR backend. Offline OCR uses [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache-2.0) and PaddleOCR models (Apache-2.0). DocKit is not affiliated with or endorsed by Microsoft.
+`packages/markitdown` and `packages/markitdown-ocr` are modified copies of [microsoft/markitdown](https://github.com/microsoft/markitdown) (MIT, Copyright (c) Microsoft Corporation). Offline OCR uses [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache-2.0) and PaddleOCR models (Apache-2.0). DocKit is not affiliated with or endorsed by Microsoft.
