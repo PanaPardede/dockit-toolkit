@@ -56,7 +56,7 @@ def test_every_provider_has_what_the_dialog_reads():
 
 def test_local_provider_sets_vram_pixel_cap():
     for cfg, expected in (
-        ({"ai_vision_enabled": True, "provider": "ollama", "model": "qwen3-vl:2b"}, 1_300_000),
+        ({"ai_vision_enabled": True, "provider": "ollama", "model": "qwen3-vl:2b"}, 2_048_000),
         ({"ai_vision_enabled": True, "provider": "llama_cpp", "model": "PaddleOCR-VL-1.6"}, 2_048_000),
         ({"ai_vision_enabled": True, "provider": "openai", "api_key": "k", "model": "gpt-4o"}, None),
     ):

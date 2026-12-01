@@ -105,13 +105,12 @@ def ai_ready(settings):
     if not settings or not settings.get("ai_vision_enabled"):
         return False
     return bool(str(settings.get("api_key", "")).strip()) or not provider_of(settings)[1]["needs_key"]
-# One zero-guessing prompt for scans, charts, diagrams and tables.
+# Crisp direct prompt: covers full multi-quadrant slides/tables cleanly without 2B prompt echo.
 AI_VISION_PROMPT = (
-    "Transcribe all visible text verbatim in natural reading order and original language. "
-    "Format any real table as a Markdown table. "
-    "If a chart or plot is shown, briefly state its type, axes with units, and readable values; "
-    "if a diagram or technical drawing is shown, describe its flow or labeled parts. "
-    "Skip unreadable tiny labels, never guess or repeat lines, and return only the extracted content."
+    "Transcribe all visible text, headings, and figure labels across the entire image in reading order. "
+    "Format every table as a Markdown table. "
+    "For charts or technical diagrams, state the title, axis values, or labeled callouts. "
+    "Output only the extracted content without code fences or commentary."
 )
 
 _OWNED_LOCAL_PROCS: list = []
@@ -753,11 +752,11 @@ def create_markitdown_instance(settings=None, cancel_event=None, on_progress=Non
         base_url, default_model = ai_endpoint(settings)
         model_name = (settings.get("model") or "").strip() or default_model
         _, prov_info = provider_of(settings)
-        # Cap image pixel area on local 6 GB GPUs so high-res scans do not OOM.
+        # Cap image pixel area on local 6 GB GPUs so 4K scans do not OOM while keeping 6pt tables legible.
         max_pixels = None
         if not prov_info["needs_key"]:
             ensure_local_vlm_running(base_url, model=model_name)
-            max_pixels = 2_048_000 if "paddleocr-vl" in model_name.lower() else 1_300_000
+            max_pixels = 2_048_000
         try:
             from openai import OpenAI
             client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=2)
