@@ -189,6 +189,11 @@ class PdfConverterWithOCR(DocumentConverter):
         file_stream.seek(0)
         pdf_bytes = io.BytesIO(file_stream.read())
 
+        # When AI Vision is enabled (not CPU RapidOCR / mocks), render each page
+        # visually so multi-column text, technical diagrams, and tables are parsed accurately.
+        if isinstance(ocr_service, LLMVisionOCRService):
+            return DocumentConverterResult(markdown=self._ocr_full_pages(pdf_bytes, ocr_service))
+
         markdown_content = []
 
         try:

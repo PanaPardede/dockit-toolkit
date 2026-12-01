@@ -7,6 +7,7 @@ read_converted (line range) and search_converted (find text), so the assistant
 loads only the parts of a large document that it needs.
 """
 
+import atexit
 import logging
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from typing import Literal
 logging.disable(logging.INFO)  # stdout is the protocol channel; keep libraries quiet
 
 import dockit_cli
+from markitdown_gui import stop_owned_local_servers
 
 try:
     from mcp.server.mcpserver import MCPServer as _Server  # mcp 2.x
@@ -84,4 +86,5 @@ def search_converted(file: str, query: str, max_hits: int = 20) -> str:
 
 
 if __name__ == "__main__":
+    atexit.register(stop_owned_local_servers)
     sys.exit(mcp.run())

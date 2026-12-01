@@ -108,13 +108,30 @@ def ai_ready(settings):
 # One zero-guessing prompt for scans, charts, diagrams and tables.
 AI_VISION_PROMPT = (
     "Extract everything from this image accurately without guessing:\n"
-    "- Text: transcribe all visible text verbatim in natural reading order and original language.\n"
+    "- Text: transcribe all visible text verbatim in natural column-by-column reading order and original language.\n"
     "- Tables (only if real row/column tables exist): format as Markdown tables with headers.\n"
     "- Charts/plots (only if present): state chart type, title, axis labels with units, and readable data values.\n"
-    "- Diagrams/flowcharts (only if present): list Nodes (exact labels) and Edges as 'Source -> Target (label)'.\n"
+    "- Diagrams/illustrations (only if present): for flowcharts list Nodes and 'Source -> Target (label)'; for equipment or technical drawings describe the figure and list all labeled callouts/parts.\n"
     "Omit any visual section that is absent. For visible text or values that are blurry or cut off, write [UNREADABLE]. "
     "Return only the extracted result with no preamble."
 )
+
+_OWNED_LOCAL_PROCS: list = []
+
+
+def stop_owned_local_servers() -> None:
+    """Terminate local VLM processes spawned by this DocKit process (GUI or MCP server)."""
+    while _OWNED_LOCAL_PROCS:
+        proc = _OWNED_LOCAL_PROCS.pop()
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+        except Exception:
+            pass
 
 
 def _find_llama_server_cmd(port: int, model: str) -> list[str] | None:
@@ -140,7 +157,9 @@ def _find_llama_server_cmd(port: int, model: str) -> list[str] | None:
     return [exe, "-m", gguf, "--mmproj", mmproj, "--port", str(port), "--gpu-layers", "999", "-c", "4096", "--alias", alias]
 
 
-def ensure_local_vlm_running(base_url: str, model: str = "", timeout: float | None = None) -> bool:
+def ensure_local_vlm_running(
+    base_url: str, model: str = "", timeout: float | None = None, track_owner: bool = True
+) -> bool:
     """Auto-start local Ollama (:11434) or llama-server (:8080) if `base_url` targets localhost and isn't up yet."""
     import shutil
     import subprocess
@@ -184,9 +203,11 @@ def ensure_local_vlm_running(base_url: str, model: str = "", timeout: float | No
             | getattr(subprocess, "DETACHED_PROCESS", 0)
         )
     try:
-        subprocess.Popen(cmd, **kwargs)
+        proc = subprocess.Popen(cmd, **kwargs)
     except Exception:
         return False
+    if track_owner:
+        _OWNED_LOCAL_PROCS.append(proc)
 
     deadline = time.monotonic() + wait_limit
     while time.monotonic() < deadline:
@@ -3362,6 +3383,7 @@ class MToolsApp:
                 "Word to PDF is still running.\nCancel it and quit?"):
                 return
             self._tab_word._cancel()
+        stop_owned_local_servers()
         self.root.destroy()
 
 

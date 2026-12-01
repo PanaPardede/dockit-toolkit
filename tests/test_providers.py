@@ -14,6 +14,7 @@ from markitdown_gui import (
     ensure_local_vlm_running,
     ocr_mode,
     provider_of,
+    stop_owned_local_servers,
 )
 
 
@@ -138,5 +139,10 @@ def test_ensure_local_ollama_running():
         patch("markitdown_gui._find_llama_server_cmd", return_value=["llama-server.exe", "--port", "8080"]),
         patch("subprocess.Popen") as popen,
     ):
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        popen.return_value = mock_proc
         assert ensure_local_vlm_running("http://localhost:8080/v1", model="PaddleOCR-VL-1.6", timeout=2.0)
         assert popen.call_args[0][0] == ["llama-server.exe", "--port", "8080"]
+        stop_owned_local_servers()
+        assert mock_proc.terminate.call_count >= 1

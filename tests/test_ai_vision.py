@@ -268,6 +268,26 @@ class TestOcrService(unittest.TestCase):
                 res = md.convert(p)
                 self.assertEqual(res.markdown.strip(), f"ok {ext}")
 
+    def test_text_layer_pdf_uses_full_page_vision_when_llm_vision_enabled(self):
+        import tempfile, os, pymupdf
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "two_col.pdf")
+            doc = pymupdf.open()
+            page = doc.new_page()
+            page.insert_text((50, 50), "Left column paragraph\nMore text")
+            page.insert_text((320, 50), "Right column paragraph\nDetails")
+            doc.save(p)
+            doc.close()
+
+            client = MagicMock()
+            client.chat.completions.create.return_value.choices = [
+                MagicMock(message=MagicMock(content="CLEAN VISION MARKDOWN"))
+            ]
+            md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct")
+            res = md.convert(p)
+            self.assertIn("CLEAN VISION MARKDOWN", res.markdown)
+            self.assertEqual(client.chat.completions.create.call_count, 1)
+
 
 class TestGuiHelpers(unittest.TestCase):
     def test_find_cause_walks_chain_and_attempts(self):
