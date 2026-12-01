@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dockit-toolkit"
+version = "1.0.3"
+description = "Offline, privacy-first Windows document conversion, OCR, merging, and PDF compression toolkit"
+requires-python = ">=3.10"
+
+[project.scripts]
+dockit-cli = "dockit_cli:main"
+dockit-mcp = "dockit_mcp:main"
+
+[tool.setuptools]
+py-modules = ["dockit_cli", "dockit_mcp", "markitdown_gui", "pdf_optimizer"]

@@ -135,7 +135,9 @@ class OCRResult:
     error: str | None = None
 
 
-def _collapse_repeated_blocks(lines: list[str], min_block: int = 3, max_gap: int = 4) -> list[str]:
+def _collapse_repeated_blocks(
+    lines: list[str], min_block: int = 3, max_gap: int = 4, long_max_gap: int = 8
+) -> list[str]:
     """Drop repeated consecutive/near-consecutive blocks of >= `min_block` non-empty lines."""
     ne = [(idx, line.strip()) for idx, line in enumerate(lines) if line.strip()]
     if len(ne) < min_block * 2:
@@ -148,10 +150,12 @@ def _collapse_repeated_blocks(lines: list[str], min_block: int = 3, max_gap: int
         s = ne[i][1]
         matched_len = 0
         max_k = min(len(kept_ne), len(ne) - i)
-        if max_k >= min_block and s in kept_ne[-(max_k + max_gap):]:
+        top_gap = long_max_gap if max_k >= 4 else max_gap
+        if max_k >= min_block and s in kept_ne[-(max_k + top_gap):]:
             for k in range(max_k, min_block - 1, -1):
+                gap = long_max_gap if k >= 4 else max_gap
                 candidate = [ne[i + offset][1] for offset in range(k)]
-                earliest = max(0, len(kept_ne) - k - max_gap)
+                earliest = max(0, len(kept_ne) - k - gap)
                 for j in range(len(kept_ne) - k, earliest - 1, -1):
                     if kept_ne[j] == s and kept_ne[j : j + k] == candidate:
                         matched_len = k

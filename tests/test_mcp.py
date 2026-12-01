@@ -72,3 +72,14 @@ def test_search_converted_multi_term_and_stem_fallback(tmp_path, monkeypatch):
 
     # Unrelated query still returns 0 match(es)
     assert dockit_mcp.search_converted(str(md), "zzzznonexistent") == "0 match(es)"
+
+
+def test_main_registers_atexit_and_returns_exit_code():
+    assert callable(getattr(dockit_mcp, "main", None))
+    with patch("dockit_mcp.atexit.register") as mock_reg, patch("dockit_mcp.mcp.run", return_value=None):
+        rc = dockit_mcp.main()
+    assert rc == 0
+    mock_reg.assert_called_once_with(dockit_mcp.stop_owned_local_servers)
+
+    with patch("dockit_mcp.atexit.register"), patch("dockit_mcp.mcp.run", return_value=2):
+        assert dockit_mcp.main() == 2

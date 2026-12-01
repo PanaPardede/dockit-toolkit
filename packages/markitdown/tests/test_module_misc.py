@@ -1660,6 +1660,35 @@ def test_exiftool_metadata_invocation_oserror():
     assert file_stream.tell() == 4
 
 
+def test_exiftool_metadata_windows_no_window_creationflags():
+    """On Windows, both exiftool subprocess.run calls pass CREATE_NO_WINDOW."""
+    import os
+    import subprocess
+    from unittest.mock import patch
+
+    from markitdown.converters._exiftool import exiftool_metadata
+
+    seen_kwargs = []
+
+    def fake_run(*args, **kwargs):
+        seen_kwargs.append(kwargs)
+        cmd = args[0] if args else kwargs.get("args", [])
+        if "-ver" in cmd:
+            return SimpleNamespace(stdout="12.24\n")
+        return SimpleNamespace(stdout=b'[{"SourceFile": "x"}]')
+
+    with (
+        patch.object(os, "name", "nt"),
+        patch.object(subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True),
+        patch("markitdown.converters._exiftool.subprocess.run", side_effect=fake_run),
+    ):
+        res = exiftool_metadata(io.BytesIO(b"abc"), exiftool_path="C:\\tools\\exiftool.exe")
+
+    assert res == {"SourceFile": "x"}
+    assert len(seen_kwargs) == 2
+    assert all(kw.get("creationflags") == 0x08000000 for kw in seen_kwargs)
+
+
 if __name__ == "__main__":
     """Runs this file's tests from the command line."""
     for test in [

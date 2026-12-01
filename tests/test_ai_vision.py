@@ -323,6 +323,26 @@ class TestOcrService(unittest.TestCase):
         self.assertEqual(res2.text.count("| W-1 | 100 |"), 2)
         self.assertEqual(res2.text.count("Item X"), 2)
 
+    def test_vlm_collapses_4plus_line_block_across_larger_gap(self):
+        from markitdown_ocr._ocr_service import _dedupe_repeated_lines
+
+        b4 = "Zone B\nNet Pay 12 m\nPhi 22%\nK 140 md"
+        gap6 = "\n".join(f"Note {i}" for i in range(1, 7))
+        text4 = f"{b4}\n{gap6}\n{b4}"
+        res4 = _dedupe_repeated_lines(text4)
+        self.assertEqual(res4.count("Zone B"), 1)
+
+        # 3-line block with a 6-line gap (>4) stays intact
+        b3 = "Row A\nRow B\nRow C"
+        res3 = _dedupe_repeated_lines(f"{b3}\n{gap6}\n{b3}")
+        self.assertEqual(res3.count("Row A"), 2)
+
+        # 4-line block with a 9-line gap (>8) and table rows stay intact
+        gap9 = "\n".join(f"Detail {i}" for i in range(1, 10))
+        res_far = _dedupe_repeated_lines(f"| W | Q |\n| - | - |\n| W-2 | 250 |\n| W-2 | 250 |\n{b4}\n{gap9}\n{b4}")
+        self.assertEqual(res_far.count("| W-2 | 250 |"), 2)
+        self.assertEqual(res_far.count("Zone B"), 2)
+
     def test_tiled_pdf_renders_once_per_page_for_offline_ocr(self):
         import tempfile, os, pymupdf
         from markitdown_ocr._pdf_converter_with_ocr import PdfConverterWithOCR

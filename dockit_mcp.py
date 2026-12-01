@@ -123,6 +123,10 @@ def search_converted(file: str, query: str, max_hits: int = 20) -> str:
     return f"{len(hits)} match(es)" + ("\n" + "\n".join(shown) if shown else "")
 
 
-if __name__ == "__main__":
+def main() -> int:
     atexit.register(stop_owned_local_servers)
-    sys.exit(mcp.run())
+    return mcp.run() or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

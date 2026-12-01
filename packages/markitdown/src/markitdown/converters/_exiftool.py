@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from typing import Any, BinaryIO, Union
 
@@ -16,6 +17,12 @@ def exiftool_metadata(
     if not exiftool_path:
         return {}
 
+    run_kwargs: dict[str, Any] = (
+        {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        if os.name == "nt"
+        else {}
+    )
+
     # Verify exiftool version
     try:
         version_output = subprocess.run(
@@ -23,6 +30,7 @@ def exiftool_metadata(
             capture_output=True,
             text=True,
             check=True,
+            **run_kwargs,
         ).stdout.strip()
         version = _parse_version(version_output)
         min_version = (12, 24)
@@ -44,6 +52,7 @@ def exiftool_metadata(
             input=file_stream.read(),
             capture_output=True,
             text=False,
+            **run_kwargs,
         ).stdout
 
         return json.loads(
