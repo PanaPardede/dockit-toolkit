@@ -371,6 +371,7 @@ def load_settings():
         "model": "gemini-3.6-flash",
         "auto_save_md": False,
         "compress_images": True,
+        "pdf_full_page": False,
         "ocr_engine": "offline",   # "offline" | "ai" | "off"; see ocr_mode()
         "ocr_language": "id",
         "base_url": "",
@@ -611,6 +612,12 @@ class SettingsDialog(tk.Toplevel):
                         variable=self._var_compress
                         ).pack(anchor="w", padx=p, pady=(0, 4))
 
+        self._var_pdf_full_page = tk.BooleanVar(value=self._s.get("pdf_full_page", False))
+        self._chk_pdf_full_page = ttk.Checkbutton(
+            self, text="Scan every PDF page with AI Vision (slower, for broken math/fonts)",
+            variable=self._var_pdf_full_page)
+        self._chk_pdf_full_page.pack(anchor="w", padx=p, pady=(0, 4))
+
         self._var_autosave = tk.BooleanVar(value=self._s.get("auto_save_md", False))
         ttk.Checkbutton(self, text="Auto-save the .md result next to the source file",
                         variable=self._var_autosave
@@ -625,7 +632,8 @@ class SettingsDialog(tk.Toplevel):
                  padx=14, pady=7).pack(side="right", padx=(0, 8))
 
         self._ai_widgets = [w for w in (self._cmb_prov, self._cmb, self._ent, self._ent_url,
-                                        self._btn_test, *kf.winfo_children())
+                                        self._btn_test, self._chk_pdf_full_page,
+                                        *kf.winfo_children())
                             if isinstance(w, ttk.Widget)]
         self._on_prov(initial=True)
         self._on_mode()
@@ -737,6 +745,7 @@ class SettingsDialog(tk.Toplevel):
             "model":    model,
             "base_url": base_url if info["edit_url"] else "",
             "compress_images": self._var_compress.get(),
+            "pdf_full_page":   self._var_pdf_full_page.get(),
             "auto_save_md":    self._var_autosave.get(),
         })
         save_settings(self._s, show_error_parent=self)
@@ -776,6 +785,7 @@ def create_markitdown_instance(settings=None, cancel_event=None, on_progress=Non
                     ocr_cancel_event=cancel_event,
                     ocr_progress_callback=on_progress,
                     ocr_max_image_pixels=max_pixels,
+                    ocr_pdf_full_page=bool(settings.get("pdf_full_page", False)),
                 )
                 return md, None, True
         except Exception as e:

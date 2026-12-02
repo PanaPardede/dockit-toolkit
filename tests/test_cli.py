@@ -93,3 +93,22 @@ def test_unicode_filename_and_local_vlm_used_for_office_docs(tmp_path, capsys):
         rc = dockit_cli.main([str(docx_dummy), "--out", str(tmp_path), "--ocr", "local"])
     assert rc == 0
     assert "Local VLM used" in capsys.readouterr().out
+
+
+def test_local_full_flag_sets_pdf_full_page(tmp_path, capsys):
+    seen = {}
+
+    class _FakeMd:
+        def convert(self, p):
+            return type("R", (), {"markdown": "Full page VLM"})()
+
+    def _fake_create(settings, *a, **kw):
+        seen.update(settings)
+        return _FakeMd(), None, True
+
+    with patch("markitdown_gui.create_markitdown_instance", side_effect=_fake_create):
+        rc = dockit_cli.main([str(TEXT_PDF), "--out", str(tmp_path), "--ocr", "local-full"])
+    assert rc == 0
+    assert seen["ai_vision_enabled"] is True
+    assert seen["pdf_full_page"] is True
+    assert "Local VLM used" in capsys.readouterr().out

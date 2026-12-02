@@ -18,6 +18,7 @@ from markitdown._exceptions import (
 from ._ocr_service import (
     LLMVisionOCRService,
     OCRFatalError,
+    analyze_embedded_image,
     should_skip_image,
 )
 
@@ -120,7 +121,7 @@ class DocxConverterWithOCR(HtmlConverter):
         )
 
         if ocr_service:
-            ocr_texts: list[str] = []
+            img_entries: list[tuple[bytes, str]] = []
 
             def convert_img(image: Any) -> dict[str, str]:
                 try:
@@ -128,19 +129,14 @@ class DocxConverterWithOCR(HtmlConverter):
                         img_bytes = stream.read()
                     if should_skip_image(img_bytes):
                         return {"src": "", "data-skip": "true"}
-                    img_stream = io.BytesIO(img_bytes)
-                    ocr_result = ocr_service.extract_text(img_stream)
-                    if ocr_result.text.strip():
-                        idx = len(ocr_texts)
-                        ocr_texts.append(ocr_result.text.strip())
-                        return {"src": "", "data-ocr-idx": str(idx)}
-                    return {"src": "", "data-skip": "true"}
-                except OCRFatalError:
-                    raise
+                    idx = len(img_entries)
+                    alt = (getattr(image, "alt_text", "") or "").strip()
+                    img_entries.append((img_bytes, alt))
+                    return {"src": "", "data-ocr-idx": str(idx)}
                 except Exception:
                     return {"src": "", "data-skip": "true"}
 
-            # 1. Convert DOCX → HTML via mammoth with document-order image OCR
+            # 1. Convert DOCX → HTML via mammoth with placeholders in document order
             pre_process_stream.seek(0)
             html_result = mammoth.convert_to_html(
                 pre_process_stream,
@@ -165,12 +161,25 @@ class DocxConverterWithOCR(HtmlConverter):
             )
             md = md_result.markdown
 
-            # 5. Swap placeholders for the actual OCR blocks (post-conversion
-            #    so * and _ are never escaped by the markdown converter).
-            for i, raw_text in enumerate(ocr_texts):
+            # 5. Analyze embedded images with surrounding Markdown context & hash dedup
+            seen_hashes: dict[str, str] = {}
+            for i, (img_bytes, alt_text) in enumerate(img_entries):
                 placeholder = _PLACEHOLDER.format(i)
-                ocr_block = f"*[Image OCR]\n{raw_text}\n[End OCR]*"
-                md = md.replace(placeholder, ocr_block)
+                pos = md.find(placeholder)
+                ctx_parts = [alt_text] if alt_text else []
+                if pos != -1:
+                    snippet = re.sub(r"MARKITDOWNOCRBLOCK\d+", "", md[max(0, pos - 180) : pos + 180])
+                    ctx_parts.append(snippet)
+                block = analyze_embedded_image(
+                    ocr_service,
+                    img_bytes,
+                    seen_hashes=seen_hashes,
+                    context=" ".join(ctx_parts),
+                )
+                if block:
+                    md = md.replace(placeholder, block)
+                else:
+                    md = re.sub(rf"\n*{re.escape(placeholder)}\n*", "\n\n", md).strip()
 
             return DocumentConverterResult(markdown=md)
         else:

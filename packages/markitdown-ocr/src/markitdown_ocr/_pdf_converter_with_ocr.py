@@ -15,6 +15,7 @@ from markitdown._exceptions import (
 from ._ocr_service import (
     LLMVisionOCRService,
     OCRFatalError,
+    analyze_embedded_image,
     should_skip_image,
 )
 
@@ -64,6 +65,70 @@ def _ocr_rendered_page(page: Any, ocr_service: Any) -> str:
     img_stream.seek(0)
     ocr_text = ocr_service.extract_text(img_stream).text.strip()
     return f"*[Image OCR]\n{ocr_text}\n[End OCR]*" if ocr_text else ""
+
+
+def _extract_lines_with_y(page: Any, raw_text: str, use_words: bool = False) -> list[dict]:
+    """Group page text into Y-ordered lines; word-based upright grouping avoids vertical char artifacts."""
+    if use_words and hasattr(page, "extract_words"):
+        try:
+            words = page.extract_words(extra_attrs=["upright"])
+        except TypeError:
+            words = page.extract_words()
+        upright = [w for w in (words or []) if w.get("upright", True) and str(w.get("text", "")).strip()]
+        if upright:
+            lines: list[dict] = []
+            cur_words: list[str] = []
+            cur_y: float | None = None
+            for w in sorted(upright, key=lambda item: (item["top"], item["x0"])):
+                y = float(w["top"])
+                if cur_y is None:
+                    cur_y = y
+                elif abs(y - cur_y) > 3.0:
+                    lines.append({"y": cur_y, "text": " ".join(cur_words)})
+                    cur_words = []
+                    cur_y = y
+                cur_words.append(str(w["text"]).strip())
+            if cur_words:
+                lines.append({"y": cur_y, "text": " ".join(cur_words)})
+            return lines
+
+    chars = getattr(page, "chars", None)
+    if chars:
+        lines = []
+        current_line = []
+        current_y = None
+        for char in sorted(chars, key=lambda c: (c["top"], c["x0"])):
+            y = char["top"]
+            if current_y is None:
+                current_y = y
+            elif abs(y - current_y) > 2:
+                if current_line:
+                    lines.append({"y": current_y, "text": "".join(c["text"] for c in current_line).strip()})
+                current_line = []
+                current_y = y
+            current_line.append(char)
+        if current_line:
+            lines.append({"y": current_y, "text": "".join(c["text"] for c in current_line).strip()})
+        return lines
+
+    return [{"y": i * 10, "text": line} for i, line in enumerate(raw_text.split("\n"))]
+
+
+def _nearby_text_context(
+    lines_with_y: list[dict], y_top: float, y_bottom: float | None = None, window: float = 95.0
+) -> str:
+    """Collect text lines closest to `[y_top, y_bottom]` so figure prompts carry nearby captions/headings."""
+    bottom = y_top if y_bottom is None else max(y_top, y_bottom)
+
+    def _dist(y: float) -> float:
+        return 0.0 if y_top <= y <= bottom else min(abs(y - y_top), abs(y - bottom))
+
+    ranked = sorted(
+        (item for item in lines_with_y if item["text"]),
+        key=lambda item: _dist(item["y"]),
+    )
+    near = [item["text"] for item in ranked if _dist(item["y"]) <= window] or [item["text"] for item in ranked[:3]]
+    return " ".join(near)[:280]
 
 
 def _extract_images_from_page(page: Any) -> list[dict]:
@@ -142,6 +207,7 @@ def _extract_images_from_page(page: Any) -> list[dict]:
                             "stream": img_stream,
                             "name": f"page_{page.page_number}_img_{i}",
                             "y_pos": y_pos,
+                            "y_bottom": img_dict.get("bottom", y_pos),
                         }
                     )
 
@@ -209,24 +275,24 @@ class PdfConverterWithOCR(DocumentConverter):
         file_stream.seek(0)
         pdf_bytes = io.BytesIO(file_stream.read())
 
-        # When AI Vision is enabled (not CPU RapidOCR / mocks), render each page
-        # visually so multi-column text, technical diagrams, and tables are parsed accurately.
-        if isinstance(ocr_service, LLMVisionOCRService):
+        is_vlm = isinstance(ocr_service, LLMVisionOCRService)
+        if is_vlm and getattr(ocr_service, "full_page_pdf", False):
             return DocumentConverterResult(markdown=self._ocr_full_pages(pdf_bytes, ocr_service))
 
         markdown_content = []
+        seen_hashes: dict[str, str] = {}
 
         try:
             with pdfplumber.open(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     markdown_content.append(f"\n## Page {page_num}\n")
+                    raw_text = (page.extract_text() or "").strip()
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
                         raw_imgs = _raw_page_images(page)
-                        # Tiled slides/exports (e.g. PPTX themes split into 10+ background strips)
-                        # are orders of magnitude faster and cleaner via one full-page render.
-                        if len(raw_imgs) > 8 and len((page.extract_text() or "").strip()) < 100:
+                        # Full-page OCR/Vision only when page is sparse/scanned or tiled (>8 strips).
+                        if (len(raw_imgs) > 8 and len(raw_text) < 100) or (is_vlm and len(raw_text) < 80):
                             ocr_block = _ocr_rendered_page(page, ocr_service)
                             if ocr_block:
                                 markdown_content.append(ocr_block)
@@ -234,62 +300,34 @@ class PdfConverterWithOCR(DocumentConverter):
                         images_on_page = self._extract_page_images(page)
 
                         if images_on_page:
-                            # Extract text lines with Y positions
-                            chars = page.chars
-                            if chars:
-                                # Group chars into lines based on Y position
-                                lines_with_y = []
-                                current_line = []
-                                current_y = None
+                            lines_with_y = _extract_lines_with_y(page, raw_text, use_words=is_vlm)
 
-                                for char in sorted(
-                                    chars, key=lambda c: (c["top"], c["x0"])
-                                ):
-                                    y = char["top"]
-                                    if current_y is None:
-                                        current_y = y
-                                    elif abs(y - current_y) > 2:  # New line threshold
-                                        if current_line:
-                                            text = "".join(
-                                                [c["text"] for c in current_line]
-                                            )
-                                            lines_with_y.append(
-                                                {"y": current_y, "text": text.strip()}
-                                            )
-                                        current_line = []
-                                        current_y = y
-                                    current_line.append(char)
-
-                                # Add last line
-                                if current_line:
-                                    text = "".join([c["text"] for c in current_line])
-                                    lines_with_y.append(
-                                        {"y": current_y, "text": text.strip()}
-                                    )
-                            else:
-                                # Fallback: use simple text extraction
-                                text_content = page.extract_text() or ""
-                                lines_with_y = [
-                                    {"y": i * 10, "text": line}
-                                    for i, line in enumerate(text_content.split("\n"))
-                                ]
-
-                            # OCR all images
+                            # Analyze embedded images (with nearby caption context and hash dedup)
                             image_data = []
                             for img_info in images_on_page:
-                                ocr_result = ocr_service.extract_text(
-                                    img_info["stream"]
+                                ctx = _nearby_text_context(
+                                    lines_with_y, img_info["y_pos"], img_info.get("y_bottom")
                                 )
-                                if ocr_result.text.strip():
+                                block = analyze_embedded_image(
+                                    ocr_service,
+                                    img_info["stream"],
+                                    seen_hashes=seen_hashes,
+                                    context=ctx,
+                                )
+                                if block:
                                     image_data.append(
                                         {
                                             "y_pos": img_info["y_pos"],
                                             "name": img_info["name"],
-                                            "ocr_text": ocr_result.text,
-                                            "backend": ocr_result.backend_used,
+                                            "block": block,
                                             "type": "image",
                                         }
                                     )
+
+                            if not image_data:
+                                if raw_text:
+                                    markdown_content.append(raw_text)
+                                continue
 
                             # Add text items
                             content_items = [
@@ -311,21 +349,15 @@ class PdfConverterWithOCR(DocumentConverter):
                                 if item["type"] == "text":
                                     markdown_content.append(item["text"])
                                 else:  # image
-                                    ocr_text = item["ocr_text"]
-                                    img_marker = (
-                                        f"\n\n*[Image OCR]\n{ocr_text}\n[End OCR]*\n"
-                                    )
-                                    markdown_content.append(img_marker)
+                                    markdown_content.append(f"\n\n{item['block']}\n")
                         else:
                             # No images detected - just extract regular text
-                            text_content = page.extract_text() or ""
-                            if text_content.strip():
-                                markdown_content.append(text_content.strip())
+                            if raw_text:
+                                markdown_content.append(raw_text)
                     else:
                         # No OCR, just extract text
-                        text_content = page.extract_text() or ""
-                        if text_content.strip():
-                            markdown_content.append(text_content.strip())
+                        if raw_text:
+                            markdown_content.append(raw_text)
 
                 # Build final markdown
                 markdown = "\n\n".join(markdown_content).strip()

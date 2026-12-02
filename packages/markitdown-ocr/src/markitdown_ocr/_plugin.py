@@ -51,6 +51,7 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
             cancel_event=kwargs.get("ocr_cancel_event"),
             on_progress=kwargs.get("ocr_progress_callback"),
             max_image_pixels=kwargs.get("ocr_max_image_pixels"),
+            full_page_pdf=bool(kwargs.get("ocr_pdf_full_page", False)),
         )
 
     # Remove built-in converters that are replaced by OCR-enhanced versions.

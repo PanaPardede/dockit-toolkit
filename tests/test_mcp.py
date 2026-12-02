@@ -29,7 +29,7 @@ def test_refuses_files_outside_output_folder(tmp_path):
 
 
 def test_bad_inputs():
-    with pytest.raises(dockit_mcp._ToolError, match='"offline", "local", or "off"'):
+    with pytest.raises(dockit_mcp._ToolError, match='"offline", "local", "local-full", or "off"'):
         dockit_mcp.convert_document(str(TEXT_PDF), ocr="bogus")
     with pytest.raises(dockit_mcp._ToolError, match="not a file"):
         dockit_mcp.convert_document("no_such_file.pdf")
@@ -40,6 +40,11 @@ def test_convert_document_accepts_local_ocr():
         res = dockit_mcp.convert_document(str(TEXT_PDF), ocr="local")
     assert res == "ok local"
     assert mock_conv.call_args[0][2] == "local"
+
+    with patch("dockit_cli.convert_one", return_value="ok full") as mock_conv:
+        res_full = dockit_mcp.convert_document(str(TEXT_PDF), ocr="local-full")
+    assert res_full == "ok full"
+    assert mock_conv.call_args[0][2] == "local-full"
 
     with patch("dockit_cli.convert_one", side_effect=RuntimeError("Local server at http://localhost:11434/v1 is not reachable")):
         with pytest.raises(dockit_mcp._ToolError, match="not reachable"):

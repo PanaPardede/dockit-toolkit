@@ -16,6 +16,7 @@ from markitdown._exceptions import (
 from ._ocr_service import (
     LLMVisionOCRService,
     OCRFatalError,
+    analyze_embedded_image,
     should_skip_image,
 )
 
@@ -117,6 +118,7 @@ class XlsxConverterWithOCR(DocumentConverter):
         wb = load_workbook(file_stream)
 
         md_content = ""
+        seen_hashes: dict[str, str] = {}
 
         for sheet_name in wb.sheetnames:
             sheet = wb[sheet_name]
@@ -140,18 +142,17 @@ class XlsxConverterWithOCR(DocumentConverter):
                 pass
 
             # Extract and OCR images in this sheet
-            images_with_ocr = self._extract_and_ocr_sheet_images(sheet, ocr_service)
+            images_with_ocr = self._extract_and_ocr_sheet_images(sheet, ocr_service, seen_hashes=seen_hashes)
 
             if images_with_ocr:
                 md_content += "### Images in this sheet:\n\n"
                 for img_info in images_with_ocr:
-                    ocr_text = img_info["ocr_text"]
-                    md_content += f"*[Image OCR]\n{ocr_text}\n[End OCR]*\n\n"
+                    md_content += f"{img_info['block']}\n\n"
 
         return DocumentConverterResult(markdown=md_content.strip())
 
     def _extract_and_ocr_sheet_images(
-        self, sheet: Any, ocr_service: LLMVisionOCRService
+        self, sheet: Any, ocr_service: LLMVisionOCRService, seen_hashes: dict[str, str] | None = None
     ) -> list[dict]:
         """
         Extract and OCR images from an Excel sheet.
@@ -199,15 +200,19 @@ class XlsxConverterWithOCR(DocumentConverter):
                                     )
                                     cell_ref = f"{col_letter}{from_cell.row + 1}"
 
-                        # Perform OCR
-                        ocr_result = ocr_service.extract_text(image_stream)
-
-                        if ocr_result.text.strip():
+                        # Perform OCR / figure analysis
+                        ctx = f"Sheet: {getattr(sheet, 'title', '')}, Cell: {cell_ref}"
+                        block = analyze_embedded_image(
+                            ocr_service,
+                            image_data,
+                            seen_hashes=seen_hashes,
+                            context=ctx,
+                        )
+                        if block:
                             results.append(
                                 {
                                     "cell_ref": cell_ref,
-                                    "ocr_text": ocr_result.text.strip(),
-                                    "backend": ocr_result.backend_used,
+                                    "block": block,
                                 }
                             )
 

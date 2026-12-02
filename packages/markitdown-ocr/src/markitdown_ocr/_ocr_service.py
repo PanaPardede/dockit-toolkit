@@ -4,6 +4,7 @@ Provides LLM Vision-based image text extraction.
 """
 
 import base64
+import hashlib
 import io
 import math
 from typing import Any, BinaryIO
@@ -18,6 +19,71 @@ _PADDLE_VL_TASKS = (
     "Chart Recognition:",
 )
 _OLLAMA_LOCAL_OPTIONS = {"options": {"num_ctx": 4096, "repeat_penalty": 1.15}}
+
+FIGURE_VISION_PROMPT = (
+    "Write a concise plain-text figure summary using two short labeled lines (no Markdown # headings, no intro):\n"
+    "Text: visible axis labels, legend items, units, or table values inside the figure.\n"
+    "Visual: 1-2 sentences explaining what the diagram, chart, or photo shows and its key trend."
+)
+
+
+def build_figure_prompt(context: str = "") -> str:
+    """Build a figure-analysis prompt, optionally grounded with nearby document context."""
+    ctx = " ".join(context.split())[:280].strip()
+    if ctx:
+        return f"Document context near this figure: {ctx}\n{FIGURE_VISION_PROMPT}"
+    return FIGURE_VISION_PROMPT
+
+
+def format_ocr_block(text: str, *, is_figure: bool = False) -> str:
+    """Wrap OCR/Vision output in the Markdown block marker appropriate to its role."""
+    clean = text.strip()
+    if not clean:
+        return ""
+    if is_figure:
+        return f"**[Figure Description]**\n{clean}\n[End Figure]"
+    return f"*[Image OCR]\n{clean}\n[End OCR]*"
+
+
+def _read_image_bytes(image_or_bytes: Any) -> bytes:
+    if isinstance(image_or_bytes, (bytes, bytearray)):
+        return bytes(image_or_bytes)
+    pos = image_or_bytes.tell()
+    try:
+        image_or_bytes.seek(0)
+        return image_or_bytes.read()
+    finally:
+        image_or_bytes.seek(pos)
+
+
+def analyze_embedded_image(
+    ocr_service: Any,
+    image_or_bytes: Any,
+    seen_hashes: dict[str, str] | None = None,
+    context: str = "",
+    stream_info: StreamInfo | None = None,
+) -> str:
+    """Extract text/description from an embedded image, deduping repeated logos under AI Vision."""
+    img_bytes = _read_image_bytes(image_or_bytes)
+    is_vlm = isinstance(ocr_service, LLMVisionOCRService)
+    if is_vlm:
+        digest = hashlib.sha256(img_bytes).hexdigest()
+        if seen_hashes is not None and digest in seen_hashes:
+            return ""
+        res = ocr_service.extract_text(
+            io.BytesIO(img_bytes),
+            prompt=build_figure_prompt(context),
+            stream_info=stream_info,
+        )
+        text = res.text.strip()
+        if not text:
+            return ""
+        if seen_hashes is not None:
+            seen_hashes[digest] = text
+        return format_ocr_block(text, is_figure=True)
+
+    res = ocr_service.extract_text(io.BytesIO(img_bytes), stream_info=stream_info)
+    return format_ocr_block(res.text, is_figure=False)
 
 
 class OCRFatalError(Exception):
@@ -222,6 +288,7 @@ class LLMVisionOCRService:
         cancel_event: Any = None,
         on_progress: Any = None,
         max_image_pixels: int | None = None,
+        full_page_pdf: bool = False,
     ) -> None:
         """
         Initialize LLM Vision OCR service.
@@ -232,6 +299,7 @@ class LLMVisionOCRService:
             default_prompt: Default prompt for OCR extraction
             compress_images: Whether to resize and compress images before API calls
             max_image_pixels: Optional pixel-area cap (width * height) for local 6 GB GPUs
+            full_page_pdf: When True, render and OCR every PDF page instead of hybrid figure-only mode
         """
         self.client = client
         self.model = model
@@ -244,6 +312,7 @@ class LLMVisionOCRService:
         self.cancel_event = cancel_event
         self.on_progress = on_progress  # called with the 1-based image count before each request
         self.max_image_pixels = max_image_pixels
+        self.full_page_pdf = bool(full_page_pdf)
         self.images_sent = 0
 
     def _prepare_data_uri(

@@ -44,20 +44,20 @@ def _converted_file(file: str) -> Path:
 
 
 @mcp.tool()
-def convert_document(path: str, ocr: Literal["offline", "local", "off"] = "offline") -> str:
+def convert_document(path: str, ocr: Literal["offline", "local", "local-full", "off"] = "offline") -> str:
     """Convert a PDF, Word, Excel, PowerPoint or image file on this computer to Markdown.
 
     OCR modes:
     - "offline" (default): fast CPU OCR for printed scans and images.
-    - "local": runs a local Vision-Language Model on the user's GPU (e.g. Ollama qwen3-vl:2b-instruct or
-      llama-server PaddleOCR-VL-1.6) to parse diagrams, flowcharts, charts, tables and scans locally.
+    - "local": hybrid local VLM (native text + AI Vision descriptions on embedded figures + scanned/tiled PDF pages).
+    - "local-full": forces full-page local VLM on every PDF page (for corrupted font/math PDFs).
     - "off": skip OCR and read embedded text only.
 
     Returns a short summary with the saved path, size, estimated tokens and a heading outline with
     line numbers. Read the result with read_converted or search_converted instead of asking for the whole text.
     """
-    if ocr not in ("offline", "local", "off"):
-        raise _ToolError('ocr must be "offline", "local", or "off"')
+    if ocr not in ("offline", "local", "local-full", "off"):
+        raise _ToolError('ocr must be "offline", "local", "local-full", or "off"')
     src = Path(path).expanduser()
     if not src.is_file():
         raise _ToolError(f"not a file: {src}")

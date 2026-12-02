@@ -24,6 +24,7 @@ DEFAULT_LOCAL_MODEL = "qwen3-vl:2b-instruct"
 def resolve_local_vlm_settings(
     vlm_url: str | None = None,
     vlm_model: str | None = None,
+    full_page_pdf: bool = False,
 ) -> dict:
     """Build local AI Vision settings from settings.json (if local provider) or safe defaults."""
     from markitdown_gui import load_settings, provider_of, ai_endpoint
@@ -42,6 +43,7 @@ def resolve_local_vlm_settings(
         "base_url": (vlm_url or "").strip() or url or DEFAULT_LOCAL_URL,
         "model": (vlm_model or "").strip() or model,
         "compress_images": True,
+        "pdf_full_page": bool(full_page_pdf),
     }
 
 
@@ -54,9 +56,10 @@ def convert_one(
 ) -> str:
     from markitdown_gui import _find_cause, create_markitdown_instance, estimate_tokens, needs_ocr
 
+    is_local = ocr in ("local", "local-full")
     settings = (
-        resolve_local_vlm_settings(vlm_url, vlm_model)
-        if ocr == "local"
+        resolve_local_vlm_settings(vlm_url, vlm_model, full_page_pdf=(ocr == "local-full"))
+        if is_local
         else {"ocr_engine": ocr}
     )
     md, err, ai_used = create_markitdown_instance(settings)
@@ -77,8 +80,10 @@ def convert_one(
         getattr(getattr(getattr(c, "converter", None), "ocr_service", None), "images_sent", 0)
         for c in getattr(md, "_converters", ())
     )
-    used_ocr = (ocr in ("offline", "local") and needs_ocr(path)) or (ocr == "local" and images_sent > 0)
-    ocr_tag = ", Local VLM used" if (used_ocr and ocr == "local") else (", OCR used" if used_ocr else "")
+    used_ocr = (ocr in ("offline", "local", "local-full") and needs_ocr(path)) or (
+        is_local and (images_sent > 0 or ocr == "local-full")
+    )
+    ocr_tag = ", Local VLM used" if (used_ocr and is_local) else (", OCR used" if used_ocr else "")
     lines = [f"{path.name}: {len(text):,} chars, ~{estimate_tokens(text):,} tokens{ocr_tag}", f"saved: {out}"]
     if not text:
         lines.append("warning: no text found" + ("" if ocr != "off" else " (try --ocr offline or --ocr local)"))
@@ -93,8 +98,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "dockit-parse")
-    ap.add_argument("--ocr", choices=["offline", "local", "off"], default="offline",
-                    help="offline = CPU OCR (default); local = local VLM server (charts/diagrams/scans)")
+    ap.add_argument("--ocr", choices=["offline", "local", "local-full", "off"], default="offline",
+                    help="offline = CPU OCR (default); local = hybrid VLM (figures + scanned pages); local-full = VLM on every PDF page")
     ap.add_argument("--vlm-url", default=None, help="Override local VLM OpenAI-compatible Base URL")
     ap.add_argument("--vlm-model", default=None, help="Override local VLM model name")
     args = ap.parse_args(argv)

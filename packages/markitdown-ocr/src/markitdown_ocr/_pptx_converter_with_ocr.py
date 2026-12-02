@@ -16,6 +16,7 @@ from markitdown._exceptions import (
 from ._ocr_service import (
     LLMVisionOCRService,
     OCRFatalError,
+    analyze_embedded_image,
     should_skip_image,
 )
 
@@ -79,12 +80,16 @@ class PptxConverterWithOCR(DocumentConverter):
         presentation = pptx.Presentation(file_stream)
         md_content = ""
         slide_num = 0
+        seen_hashes: dict[str, str] = {}
 
         for slide in presentation.slides:
             slide_num += 1
             md_content += f"\\n\\n<!-- Slide number: {slide_num} -->\\n"
 
             title = slide.shapes.title
+            slide_ctx = " ".join(
+                s.text.strip() for s in slide.shapes if getattr(s, "has_text_frame", False) and s.text.strip()
+            )[:280]
 
             def get_shape_content(shape, **kwargs):
                 nonlocal md_content
@@ -96,10 +101,14 @@ class PptxConverterWithOCR(DocumentConverter):
                         if should_skip_image(image_bytes):
                             return
                         if ocr_service:
-                            image_stream = io.BytesIO(image_bytes)
-                            ocr_result = ocr_service.extract_text(image_stream)
-                            if ocr_result.text.strip():
-                                md_content += f"\n*[Image OCR]\n{ocr_result.text.strip()}\n[End OCR]*\n"
+                            block = analyze_embedded_image(
+                                ocr_service,
+                                image_bytes,
+                                seen_hashes=seen_hashes,
+                                context=slide_ctx,
+                            )
+                            if block:
+                                md_content += f"\n{block}\n"
                     except OCRFatalError:
                         raise
                     except Exception:

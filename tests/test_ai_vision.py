@@ -268,25 +268,185 @@ class TestOcrService(unittest.TestCase):
                 res = md.convert(p)
                 self.assertEqual(res.markdown.strip(), f"ok {ext}")
 
-    def test_text_layer_pdf_uses_full_page_vision_when_llm_vision_enabled(self):
+    def test_hybrid_pdf_skips_vlm_on_text_pages_and_scans_short_pages_unless_full_mode(self):
         import tempfile, os, pymupdf
         with tempfile.TemporaryDirectory() as td:
-            p = os.path.join(td, "two_col.pdf")
+            # Page 1: rich native text (>= 80 chars), no images -> native text, 0 VLM calls
+            p_rich = os.path.join(td, "rich.pdf")
             doc = pymupdf.open()
             page = doc.new_page()
-            page.insert_text((50, 50), "Left column paragraph\nMore text")
-            page.insert_text((320, 50), "Right column paragraph\nDetails")
+            rich_text = "Chapter 14 Principles of Waterflooding. Primary oil recovery and secondary injection methods."
+            page.insert_text((50, 50), rich_text)
+            doc.save(p_rich)
+            doc.close()
+
+            client = MagicMock()
+            client.chat.completions.create.return_value.choices = [
+                MagicMock(message=MagicMock(content="FULL PAGE VISION"))
+            ]
+            md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct")
+            res = md.convert(p_rich)
+            self.assertIn("Principles of Waterflooding", res.markdown)
+            self.assertEqual(client.chat.completions.create.call_count, 0)
+
+            # Force full-page mode -> triggers full-page VLM even on rich text page
+            md_full = MarkItDown(
+                enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct",
+                ocr_pdf_full_page=True,
+            )
+            res_full = md_full.convert(p_rich)
+            self.assertIn("FULL PAGE VISION", res_full.markdown)
+            self.assertEqual(client.chat.completions.create.call_count, 1)
+
+            # Scanned / sparse page (< 80 chars) -> triggers full-page VLM automatically
+            p_scan = os.path.join(td, "scan.pdf")
+            doc2 = pymupdf.open()
+            p2 = doc2.new_page()
+            p2.insert_text((50, 50), "Header")
+            doc2.save(p_scan)
+            doc2.close()
+            client.chat.completions.create.reset_mock()
+            res_scan = md.convert(p_scan)
+            self.assertIn("*[Image OCR]\nFULL PAGE VISION\n[End OCR]*", res_scan.markdown)
+            self.assertEqual(client.chat.completions.create.call_count, 1)
+
+    def test_hybrid_pdf_analyzes_embedded_figures_with_context_and_dedups_repeated_logos(self):
+        import tempfile, os, pymupdf
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "book_fig.pdf")
+            doc = pymupdf.open()
+            fig_buf = io.BytesIO()
+            Image.new("RGB", (240, 180), (20, 90, 200)).save(fig_buf, format="PNG")
+            logo_buf = io.BytesIO()
+            Image.new("RGB", (100, 100), (220, 40, 40)).save(logo_buf, format="PNG")
+
+            p1 = doc.new_page()
+            p1.insert_text((50, 50), "Section 14.1 Fractional Flow Analysis and Buckley-Leverett displacement theory.")
+            p1.insert_image(pymupdf.Rect(50, 90, 290, 270), stream=fig_buf.getvalue())
+            p1.insert_text((50, 290), "FIGURE 14-2 Fractional flow curve showing breakthrough saturation.")
+            p1.insert_image(pymupdf.Rect(450, 40, 550, 140), stream=logo_buf.getvalue())
+
+            p2 = doc.new_page()
+            p2.insert_text((50, 50), "Continuation of waterflood calculations for five-spot patterns in sandstone reservoirs.")
+            p2.insert_image(pymupdf.Rect(450, 40, 550, 140), stream=logo_buf.getvalue())
+            doc.save(p)
+            doc.close()
+
+            seen_prompts = []
+
+            def _reply(**kw):
+                seen_prompts.append(kw["messages"][0]["content"][0]["text"])
+                return MagicMock(choices=[MagicMock(message=MagicMock(content="Plot of fw vs Sw"))])
+
+            client = MagicMock()
+            client.chat.completions.create.side_effect = _reply
+            md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct")
+            res = md.convert(p)
+
+            # Page 1: figure + logo = 2 VLM calls; Page 2: duplicate logo is skipped -> total 2 calls!
+            self.assertEqual(client.chat.completions.create.call_count, 2)
+            self.assertTrue(any("FIGURE 14-2" in pr for pr in seen_prompts))
+            self.assertIn("**[Figure Description]**", res.markdown)
+            self.assertIn("Plot of fw vs Sw", res.markdown)
+
+    def test_office_docs_use_figure_description_context_and_hash_dedup(self):
+        import tempfile, os
+        import docx
+        import pptx
+        import openpyxl
+        from pptx.util import Inches
+
+        logo_buf = io.BytesIO()
+        Image.new("RGB", (120, 120), (10, 150, 80)).save(logo_buf, format="PNG")
+        fig_buf = io.BytesIO()
+        Image.new("RGB", (220, 140), (150, 40, 200)).save(fig_buf, format="PNG")
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) PPTX: repeated logo on 2 slides + figure -> only 2 VLM calls, slide title context
+            ppt_path = os.path.join(td, "slides.pptx")
+            prs = pptx.Presentation()
+            for idx, title_txt in enumerate(("Reservoir Overview", "Waterflood Results")):
+                sl = prs.slides.add_slide(prs.slide_layouts[1])
+                sl.shapes.title.text = title_txt
+                sl.shapes.add_picture(io.BytesIO(logo_buf.getvalue()), Inches(0.5), Inches(1.5), width=Inches(1))
+                if idx == 1:
+                    sl.shapes.add_picture(io.BytesIO(fig_buf.getvalue()), Inches(2.0), Inches(1.5), width=Inches(2))
+            prs.save(ppt_path)
+
+            prompts = []
+
+            def _reply(**kw):
+                prompts.append(kw["messages"][0]["content"][0]["text"])
+                return MagicMock(choices=[MagicMock(message=MagicMock(content="Diagram shows oil bank"))])
+
+            client = MagicMock()
+            client.chat.completions.create.side_effect = _reply
+            md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct")
+            res_ppt = md.convert(ppt_path)
+            self.assertEqual(client.chat.completions.create.call_count, 2)
+            self.assertIn("**[Figure Description]**", res_ppt.markdown)
+            self.assertTrue(any("Waterflood Results" in pr for pr in prompts))
+
+            # 2) DOCX: repeated identical image -> 1 VLM call, surrounding text in prompt
+            doc_path = os.path.join(td, "doc.docx")
+            d = docx.Document()
+            d.add_paragraph("Figure 1: Permeability cross-plot")
+            d.add_picture(io.BytesIO(fig_buf.getvalue()))
+            d.add_paragraph("Repeated header logo below")
+            d.add_picture(io.BytesIO(fig_buf.getvalue()))
+            d.save(doc_path)
+            prompts.clear()
+            client.chat.completions.create.reset_mock()
+            res_doc = md.convert(doc_path)
+            self.assertEqual(client.chat.completions.create.call_count, 1)
+            self.assertIn("**[Figure Description]**", res_doc.markdown)
+            self.assertTrue(any("Permeability cross-plot" in pr for pr in prompts))
+
+            # 3) XLSX: sheet name context + figure block + dedup
+            xlsx_path = os.path.join(td, "book.xlsx")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "WaterfloodData"
+            ws["A1"] = "Rate"
+            ws["B1"] = 500
+            img1 = openpyxl.drawing.image.Image(io.BytesIO(fig_buf.getvalue()))
+            img2 = openpyxl.drawing.image.Image(io.BytesIO(fig_buf.getvalue()))
+            ws.add_image(img1, "D2")
+            ws.add_image(img2, "D10")
+            wb.save(xlsx_path)
+            prompts.clear()
+            client.chat.completions.create.reset_mock()
+            res_xlsx = md.convert(xlsx_path)
+            self.assertEqual(client.chat.completions.create.call_count, 1)
+            self.assertIn("**[Figure Description]**", res_xlsx.markdown)
+            self.assertTrue(any("WaterfloodData" in pr for pr in prompts))
+
+    def test_hybrid_pdf_preserves_word_spaces_and_skips_rotated_char_explosion(self):
+        import tempfile, os, pymupdf
+        from markitdown_ocr._ocr_service import FIGURE_VISION_PROMPT
+
+        self.assertIn("no Markdown #", FIGURE_VISION_PROMPT)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "rotated_caption.pdf")
+            doc = pymupdf.open()
+            page = doc.new_page()
+            fig_buf = io.BytesIO()
+            Image.new("RGB", (200, 140), (30, 120, 210)).save(fig_buf, format="PNG")
+            page.insert_text((50, 50), "Principles of Waterflooding Chapter 14 oil recovery methods and pressure maintenance.")
+            page.insert_image(pymupdf.Rect(50, 90, 250, 230), stream=fig_buf.getvalue())
+            page.insert_text((320, 220), "Rotated Caption Vertical", rotate=90)
             doc.save(p)
             doc.close()
 
             client = MagicMock()
             client.chat.completions.create.return_value.choices = [
-                MagicMock(message=MagicMock(content="CLEAN VISION MARKDOWN"))
+                MagicMock(message=MagicMock(content="Text: Axis X\nVisual: Waterflood schematic."))
             ]
             md = MarkItDown(enable_plugins=True, llm_client=client, llm_model="qwen3-vl:2b-instruct")
             res = md.convert(p)
-            self.assertIn("CLEAN VISION MARKDOWN", res.markdown)
-            self.assertEqual(client.chat.completions.create.call_count, 1)
+            self.assertIn("Principles of Waterflooding Chapter 14", res.markdown)
+            single_char_lines = [ln for ln in res.markdown.splitlines() if len(ln.strip()) == 1]
+            self.assertLessEqual(len(single_char_lines), 1)
 
     def test_vlm_collapses_repetition_loops(self):
         long_dup = "- The diagram shows layers of sedimentary rock and trapped oil.\n"
@@ -394,6 +554,15 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIs(services[0].cancel_event, ev)
         self.assertEqual(services[0].model, "my-model")
         self.assertEqual(str(services[0].client.base_url), "http://localhost:11434/v1/")
+        self.assertFalse(services[0].full_page_pdf)
+
+        md2, err2, _ = create_markitdown_instance({
+            "ai_vision_enabled": True, "api_key": "x", "provider": "openai",
+            "model": "my-model", "pdf_full_page": True}, ev)
+        self.assertIsNone(err2)
+        services2 = [c.converter.ocr_service for c in md2._converters
+                     if getattr(c.converter, "ocr_service", None)]
+        self.assertTrue(services2[0].full_page_pdf)
 
 
 if __name__ == "__main__":
